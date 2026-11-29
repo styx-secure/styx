@@ -627,6 +627,8 @@ Its minimum envelope assumes:
 - first-load code authenticity is weaker than that of a separately verified,
   signed installed client.
 
+The current browser qualification scope targets Chromium and Firefox only. The WebKit-related requirements below are not evidence of implemented or qualified WebKit support; that support requires a separate qualification scope.
+
 A browser profile must test actual supported WebKit, Chromium and Firefox
 behavior for persistence, quota, private modes, locking, suspension, restore
 and updates. Installation or `navigator.storage.persist()` must not be treated
