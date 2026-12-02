@@ -761,7 +761,7 @@ LedgerConfig({
 | privacyProfile | `PrivacyProfile` | No | `balanced` | Push notification privacy profile |
 | retentionPeriod | `Duration?` | No | `null` | Auto-pruning retention period |
 | retentionTypes | `List<EventType>` | No | `[]` | Event types subject to retention |
-| enableTor | `bool` | No | `false` | Route transport through Tor |
+| enableTor | `bool` | No | `false` | Unsupported: `true` makes initialization fail closed with `UnsupportedError`; SOCKS5 routing is not implemented |
 | torTimeout | `Duration` | No | 120s | Tor bootstrap timeout |
 | logLevel | `LogLevel` | No | `info` | Logging verbosity |
 

@@ -11,29 +11,20 @@ class TransportSelector {
   /// 1. Nostr (3 retries, 5s timeout)
   /// 2. Email (2 retries, 30s timeout) — if provided
   ///
-  /// If [useTor] is true and [torManager] is provided, transports
-  /// are wrapped with [TorTransportDecorator].
+  /// If [useTor] is true, throws [UnsupportedError] before creating a chain:
+  /// SOCKS5 routing is not implemented, even when [torManager] is ready.
   TransportFailover createFailoverChain({
     required TransportInterface nostr,
     TransportInterface? email,
     TorManager? torManager,
     bool useTor = false,
   }) {
-    var effectiveNostr = nostr;
-    var effectiveEmail = email;
-
-    if (useTor && torManager != null) {
-      effectiveNostr = TorTransportDecorator(
-        inner: nostr,
-        torManager: torManager,
-      );
-      if (email != null) {
-        effectiveEmail = TorTransportDecorator(
-          inner: email,
-          torManager: torManager,
-        );
-      }
+    if (useTor) {
+      throw UnsupportedError(TorTransportDecorator.routingUnavailable);
     }
+
+    final effectiveNostr = nostr;
+    final effectiveEmail = email;
 
     final transports = <TransportPriority>[
       TransportPriority(

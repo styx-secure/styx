@@ -55,8 +55,13 @@ class FakeLedgerStore implements LedgerStore {
   @override
   Future<List<LedgerEvent>> getHistory() async => events;
 
+  int validationCalls = 0;
+
   @override
-  Future<ChainValidationError?> validateChain() async => chainError;
+  Future<ChainValidationError?> validateChain() async {
+    validationCalls++;
+    return chainError;
+  }
 
   @override
   Future<LedgerEvent?> getLatestEvent() async =>
@@ -266,6 +271,21 @@ Future<LedgerEvent> makeEvent({
 }
 
 void main() {
+  test(
+    'enableTor refuses initialization before local or network effects',
+    () async {
+      final deps = buildLedger(
+        keyPair: await makeKeyPair(),
+        config: const LedgerConfig(enableTor: true),
+      );
+      await expectLater(deps.ledger.initialize(), throwsUnsupportedError);
+      expect(deps.store.validationCalls, 0);
+      expect(deps.transport.connected, isFalse);
+      expect(deps.ledger.state, StyxState.uninitialized);
+      await deps.ledger.shutdown();
+    },
+  );
+
   group('SovereignLedger facade', () {
     // T12.1: Init with minimal config — only relayUrls.
     //        State -> unpaired.

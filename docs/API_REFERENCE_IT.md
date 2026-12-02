@@ -763,7 +763,7 @@ LedgerConfig({
 | privacyProfile | `PrivacyProfile` | No | `balanced` | Profilo di privacy per le notifiche push |
 | retentionPeriod | `Duration?` | No | `null` | Periodo di retention per l'auto-pruning |
 | retentionTypes | `List<EventType>` | No | `[]` | Tipi di evento soggetti a retention |
-| enableTor | `bool` | No | `false` | Instrada il trasporto attraverso Tor |
+| enableTor | `bool` | No | `false` | Non supportato: `true` rifiuta l’inizializzazione con `UnsupportedError`; l’instradamento SOCKS5 non è implementato |
 | torTimeout | `Duration` | No | 120s | Timeout di bootstrap Tor |
 | logLevel | `LogLevel` | No | `info` | Livello di verbosità del logging |
 
