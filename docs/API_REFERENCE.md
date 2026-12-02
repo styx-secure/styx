@@ -52,7 +52,7 @@ Styx is a Dart/Flutter library for building sovereign, peer-to-peer cryptographi
 ├─────────────────────────────────────────────┤
 │  4. Reliability Layer (push_bridge_client)   │  FCM/APNs, privacy profiles
 ├─────────────────────────────────────────────┤
-│  3. Transport Layer (transport)              │  Nostr, Email/IMAP, Tor, failover
+│  3. Transport Layer (transport)              │  Nostr, Email/IMAP, failover; Tor unavailable
 ├─────────────────────────────────────────────┤
 │  2. Integrity Layer (ledger_engine + storage)│  Event chain, vector clocks, pruning
 ├─────────────────────────────────────────────┤
@@ -3061,7 +3061,7 @@ Default hierarchy:
 1. Nostr (3 retries, 5s timeout)
 2. Email (2 retries, 30s timeout) — if provided
 
-When `useTor` is true, transports are wrapped with `TorTransportDecorator`.
+When `useTor` is true, this factory throws `UnsupportedError`, with or without a `TorManager`, before creating the chain. SOCKS5 routing is not implemented; no direct fallback is selected and Tor is not started. The default non-Tor hierarchy is unchanged.
 
 ---
 
@@ -3315,7 +3315,7 @@ enum TorState { stopped, bootstrapping, ready, error }
 
 ### `TorTransportDecorator`
 
-> Decorator that routes any `TransportInterface` through Tor SOCKS5 proxy. Ensures Tor is bootstrapped before the inner transport connects.
+> Compatibility wrapper that refuses operation because Tor SOCKS5 routing is not implemented. It does not provide proxy routing or anonymity.
 
 #### Constructor
 
@@ -3326,7 +3326,7 @@ TorTransportDecorator({
 })
 ```
 
-Implements `TransportInterface`. The `isAvailable` getter requires both Tor readiness and inner transport availability.
+Implements `TransportInterface` without forwarding traffic: `connect()` and `send()` fail with `UnsupportedError` without starting Tor or calling the corresponding inner operation, even with a ready manager and connected inner transport. `isAvailable` is always `false`, `currentState` is `disconnected`, and both exposed streams are empty. `disconnect()` may delegate only for cleanup. Constructor parameters remain unchanged for source compatibility.
 
 ---
 
