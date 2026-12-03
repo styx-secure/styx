@@ -147,7 +147,7 @@ WebRTC is an optional low-latency channel where both peers accept the IP visibil
 1. **Nostr relays** — Primary channel, E2E encrypted, with no direct peer IP disclosure through the relay path
 2. **WebRTC DataChannel** — Optional direct P2P for low-latency use cases
 
-Events are signed with NIP-01 schnorr/secp256k1 for relay acceptance. Content is encrypted with ChaCha20-Poly1305 (12-byte nonce, compatible with Dart implementation).
+Events are signed with NIP-01 schnorr/secp256k1 for relay acceptance. The reference transport uses ChaCha20-Poly1305 with a 12-byte nonce. Shared primitive names and nonce length do not establish cross-stack ciphertext interoperability with Dart.
 
 These transport capabilities do not override the v1 ledger containment above: transport delivery
 can occur while the receiving facade still rejects the event before ledger admission.
@@ -256,20 +256,20 @@ node test/webrtc/manual/sniffer.js    # Proxy on :17888, forwards to relay
 | Hash chain (SHA-256) | ✓ | ✓ | ✓ | chainHash, compositeHash identical |
 | Vector clocks | ✓ | ✓ | ✓ | toBytes, toJSON, increment, merge identical |
 | HLC timestamps | ✓ | ✓ | ✓ | Decimal counter format, canonical string compatible |
-| QR pairing | ✓ | ✓ | ✓ | JSON format: `{"pk","n","r"}` |
-| Remote pairing (SPAKE2) | ✓ | ✓ | ✓ | P-256, uncompressed points, compatible transcript |
-| Double Check codes | ✓ | ✓ | ✓ | `styx-double-check-v1` suffix, 3-byte truncation |
+| QR pairing helpers | Reference | Reference | Format only | Legacy JSON format `{"pk","n","r"}`; not a qualified complete authentication flow |
+| Remote pairing (SPAKE2) helpers | Reference | Reference | Not qualified | Experimental operations, not a complete authenticated-pairing guarantee |
+| Double Check codes | Reference | Reference | Format only | `styx-double-check-v1` suffix and 3-byte display-code helper; matching codes alone are not complete peer authentication |
 | Nostr transport | ✓ | ✓ | — | NIP-01 schnorr signing, round-trip verified with strfry |
 | WebRTC transport | — | ✓ | — | Tested with Chromium + Firefox via Playwright |
 | Email transport | ✓ | — | — | Not applicable in browser |
-| Tor routing | ✓ | — | — | Not available in browser (use Tor Browser) |
-| GDPR pruning | ✓ | ✓ | — | Bilateral and unilateral prune protocols |
+| Tor routing | Unavailable | Unavailable | — | Dart opt-ins and wrapper connect/send reject unconditionally; the browser SDK provides no Tor routing |
+| Logical payload removal | Reference | Disabled in v1 | — | Dart reference pruning is not legal compliance or erasure of replicas, backups or recipients' copies |
 | Retention policies | ✓ | ✓ | — | Time-based expiry with type filters |
 | Shamir backup | ✓ | ✓ | ✓ | GF(256), `styx-share-v1:index:base64` format |
 | Re-keying | ✓ | ✓ | — | REKEY blessing event creation |
 | Fork detection + merge | ✓ | ✓ | — | Deterministic ordering by VC total, then pubkey |
-| Push Bridge (FCM/APNs) | ✓ | — | — | Not applicable in browser |
-| ChaCha20-Poly1305 | ✓ | ✓ | ✓ | 12-byte nonce, compatible with Dart |
+| Push Bridge (FCM/APNs) | Scaffold | — | — | Supplied Go main has memory registrations, no relay client and a logging-only sender; Node/Web Push is a separate stateful companion |
+| ChaCha20-Poly1305 | ✓ | ✓ | Not qualified | A shared primitive and 12-byte nonce do not establish cross-stack ciphertext interoperability |
 | IndexedDB persistence | — | ✓ | — | Browser-only, not tested in Node.js |
 | In-memory (ephemeral) | — | ✓ | — | 24 tests, all 4 stores covered |
 | Dart ↔ JS interop | — | — | ✓ | 22 test vectors verified |
@@ -308,7 +308,7 @@ styx-js/
 │   │   ├── event-factory.js         # Signed event creation
 │   │   ├── chain-validator.js       # Chain integrity checks
 │   │   ├── fork-merge.js            # Fork detection + deterministic merge
-│   │   ├── pruning.js               # GDPR pruning + retention
+│   │   ├── pruning.js               # Disabled legacy-v1 pruning + retention helpers
 │   │   └── ledger-service.js        # High-level ledger facade
 │   ├── storage/
 │   │   ├── store-interface.js       # Abstract interfaces (4 stores)

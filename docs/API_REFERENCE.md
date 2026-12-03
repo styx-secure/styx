@@ -60,13 +60,15 @@ Styx is a Dart/Flutter library for building sovereign, peer-to-peer cryptographi
 └─────────────────────────────────────────────┘
 ```
 
+The legacy pairing and ledger APIs below are experimental reference components, distinct from the JavaScript MLS chat invitation flow. Their nonce fields, display codes, hashes and signatures are not a qualified complete peer-authentication or application-integrity system.
+
 ### Typical Flow
 
 1. **Generate identity** — Ed25519 keypair via `IdentityManager`.
 2. **Pair** — Exchange public keys via QR code (local) or BIP-39 mnemonic (remote).
 3. **Exchange events** — Append signed events to the hash chain, sync via Nostr relays.
 4. **Resolve forks** — Deterministic merge when peers produce concurrent events.
-5. **Prune** — GDPR-compliant bilateral or unilateral payload deletion.
+5. **Prune** — Application-directed logical payload removal; not GDPR compliance or erasure of replicas, backups or recipients' copies.
 
 ---
 
@@ -145,7 +147,7 @@ if (result.isValid) {
 
 **Notes:**
 - The QR payload is approximately 80–120 bytes (Base64-encoded public key + nonce + relay hints).
-- Nonces expire after 5 minutes. A maximum of 100 recent nonces are tracked for anti-replay.
+- The helper generates random nonces and maintains a recent-nonce cache. This is not a qualified complete replay-protection or peer-authentication guarantee.
 - After pairing, peer role assignment (`A` or `B`) is determined by lexicographic ordering of public keys.
 
 ### 3.2 Remote Pairing via Mnemonic
@@ -244,9 +246,9 @@ ledger.eventStream.eventsByType(EventType.sos).listen((event) {
 });
 ```
 
-### 3.5 GDPR Pruning (Bilateral and Unilateral)
+### 3.5 Logical Payload Removal (Bilateral and Unilateral)
 
-**Scenario:** A user wants to delete a specific event's payload from the ledger while preserving the hash chain integrity.
+**Scenario:** A user requests logical removal of a specific event's payload. Retained hashes do not establish full verifiability or erasure of other copies.
 
 **Prerequisites:** Paired state with existing events.
 
@@ -262,7 +264,7 @@ await ledger.requestPrune(
 );
 // Flow: PRUNE_REQUEST → peer sends PRUNE_ACK → payload nullified on both sides
 
-// GDPR Article 17 — unilateral prune (no peer ACK needed)
+// Legacy reason label: unilateral logical removal, not proof of legal compliance
 await ledger.requestPrune(
   targetEventId: targetEvent.eventId,
   reason: PruneReason.gdprArticle17,
@@ -271,9 +273,9 @@ await ledger.requestPrune(
 ```
 
 **Notes:**
-- Pruning nullifies the `payload` field but preserves the event hash, maintaining chain integrity.
+- Pruning nullifies the `payload` field and retains the event hash; this does not establish full verifiability.
 - Bilateral pruning requires both `PRUNE_REQUEST` and `PRUNE_ACK` events before execution.
-- Unilateral pruning (GDPR Art. 17) executes immediately without peer acknowledgment.
+- The `gdprArticle17` reason selects immediate unilateral logical payload removal without peer acknowledgment; its name establishes no legal compliance or erasure of other copies.
 
 ### 3.6 Automatic Retention Policy
 
@@ -517,7 +519,7 @@ Future<QrPairingData> generatePairingQr()
 
 ##### `processPairingQr(String qrPayload)`
 
-> Processes a scanned QR payload, validates format and anti-replay nonce.
+> Processes a scanned QR payload using the legacy format and recent-nonce helper; not a qualified authenticated-pairing guarantee.
 
 ```dart
 Future<PairingResult> processPairingQr(String qrPayload)
@@ -894,7 +896,7 @@ QrPairingData({
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | publicKey | `StyxPublicKey` | Yes | Local Ed25519 public key |
-| nonce | `Uint8List` | Yes | 16-byte anti-replay nonce |
+| nonce | `Uint8List` | Yes | 16-byte random nonce field; not a complete replay-protection guarantee |
 | relayHints | `List<String>?` | No | Suggested Nostr relay URLs |
 
 #### Factory Constructors
@@ -923,7 +925,7 @@ String toQrPayload()
 
 ### `QrPairingService`
 
-> Handles QR-based pairing protocol with nonce anti-replay protection.
+> Legacy QR public-key/nonce exchange helper, not a qualified complete peer-authentication protocol.
 
 #### Constructor
 
@@ -954,7 +956,7 @@ QrPairingData generateQrData(
 
 ##### `processScannedQr(String qrPayload, StyxPublicKey localPublicKey)`
 
-> Validates a scanned QR payload. Checks format, prevents self-pairing, and verifies nonce anti-replay.
+> Parses a scanned QR payload and consults the helper's recent-nonce cache. This description does not establish a qualified complete authentication or replay-protection guarantee.
 
 ```dart
 PairingResult processScannedQr(
@@ -2589,7 +2591,7 @@ int compareTo(HybridLogicalClock other)
 
 ### `PruneProtocol`
 
-> Bilateral pruning protocol for GDPR compliance.
+> Reference bilateral logical payload-removal protocol. Retained hashes do not establish legal compliance, complete verifiability or erasure of other copies.
 
 #### Constructor
 
@@ -2644,7 +2646,7 @@ Future<void> executeBilateralPrune({
 
 ##### `executeUnilateralPrune({required String targetEventId, required EventDao eventDao})`
 
-> Immediately nullifies the payload (GDPR Art. 17, no ACK needed).
+> Immediately nullifies the payload without peer ACK. Logical removal does not establish GDPR compliance or erasure of other copies.
 
 ```dart
 Future<void> executeUnilateralPrune({
@@ -3852,7 +3854,7 @@ typedef TokenRefreshCallback = Future<void> Function(String newToken);
 
 ## 9. API Reference — push_bridge_server (REST)
 
-The **Push Bridge Server** is the only HTTP component in the Styx architecture. It is a stateless Go microservice that sits in the **Reliability Layer** — it subscribes to Nostr relays for events matching registered public keys and sends data-only push notifications via FCM/APNs to wake the client application.
+The **Push Bridge Server** is a legacy Go HTTP scaffold with mutable registrations in process memory. Its supplied `main.go` wires no operational relay client and uses `LogSender`, not an FCM/APNs sender. The interfaces describe relay subscriptions and wake-up notifications, not a working deployed service. The separate Node/Web Push companion in `push_bridge/` persists a JSON-file registry and keeps coalescing state in memory; neither component is stateless.
 
 ### Overview
 
@@ -4044,7 +4046,7 @@ The server sends **data-only** push notifications (no visible alert). The payloa
 {"styx": "wake", "ts": "1711036800", "d": "1"}
 ```
 
-**Payload validation:** The `ValidatePayload` function rejects any payload containing keys other than `styx`, `ts`, and `d`. This ensures no sensitive data is ever transmitted via push notifications.
+**Payload validation:** `ValidatePayload` restricts field names to `styx`, `ts`, and `d`. This field-name restriction does not establish content privacy, anonymity or protection of registration, routing and timing metadata.
 
 ### Background Services
 
@@ -4080,13 +4082,13 @@ Runs as a background goroutine with a **1-second ticker**. On each tick, it iter
 | **Genesis** | The first event in a chain (null `previousHash`, type `config`) |
 | **HLC** | Hybrid Logical Clock — combines wall-clock time with logical counter |
 | **MERGE event** | Event that linearizes a fork, referencing both branch tips |
-| **Nonce** | 16-byte random value in QR pairing for anti-replay protection |
+| **Nonce** | 16-byte random field in the legacy QR helper; no complete replay-protection guarantee |
 | **NIP-44** | Nostr protocol for encrypted direct messages |
 | **Node ID** | First 8 hex characters of a peer's public key |
 | **Nostr** | Primary transport protocol using WebSocket relay connections |
 | **Peer role** | `'A'` or `'B'`, assigned by lexicographic ordering of public keys at pairing |
-| **Pruning** | Nullifying event payload while preserving the hash chain integrity |
-| **Push Bridge** | Stateless Go microservice that subscribes to Nostr relays and sends FCM/APNs push notifications |
+| **Pruning** | Logical payload removal with retained hashes, not full verifiability, legal compliance or erasure of other copies |
+| **Push Bridge** | Legacy Go scaffold with memory registrations and logging-only supplied wiring; distinct from the stateful Node/Web Push companion |
 | **Retention policy** | Time-based rule for automatic pruning of specific event types |
 | **SPAKE2** | Password-Authenticated Key Exchange on P-256, used in remote pairing |
 | **Shamir SSS** | Shamir's Secret Sharing — splits a secret into N shares, any K reconstruct |

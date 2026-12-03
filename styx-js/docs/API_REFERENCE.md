@@ -38,7 +38,9 @@ transport components. Ledger events are signed with Ed25519, hash-chained with S
 not admit remote ledger events; a shared peer ledger is therefore not operational in current
 builds.
 
-Styx.js is a faithful port of the Dart/Flutter Styx library, designed to run in modern browsers (Chrome, Firefox, Safari, Edge). It uses the `@noble` family of cryptographic libraries and supports two transport backends: **Nostr relays** (WebSocket-based) and **WebRTC DataChannels** (direct peer-to-peer).
+Styx.js contains JavaScript reference components corresponding to parts of the Dart/Flutter library; it is not a fully cryptographically interoperable port. Chromium and Firefox are browser qualification targets, not a general support guarantee; Safari/WebKit is not claimed as supported. It uses the `@noble` cryptographic libraries with **Nostr relays** (WebSocket-based) and **WebRTC DataChannels** as transport components.
+
+The legacy pairing helpers below are experimental references, distinct from the MLS chat invitation flow. Nonce fields, matching display codes, hashes and signatures are not a qualified complete peer-authentication or application-integrity system.
 
 ### Layered Architecture
 
@@ -60,7 +62,7 @@ Styx.js is a faithful port of the Dart/Flutter Styx library, designed to run in 
 
 | Property | Nostr Transport | WebRTC Transport |
 |----------|-----------------|------------------|
-| Relay/Server sees metadata | Encrypted pubkeys in tags | No server after ICE |
+| Relay/Server sees metadata | Public transport keys, routing tags, timing and sizes | Signaling/STUN/TURN metadata depends on the selected path |
 | Relay/Server sees payload | No (ChaCha20-Poly1305) | No (direct P2P) |
 | IP visible to relay | Yes | No (after connection) |
 | Requires signaling | No | Yes (via WebSocket) |
@@ -165,7 +167,7 @@ if (result.isValid) {
 
 **Notes:**
 - The QR payload is approximately 80-120 bytes (JSON with hex public key + Base64 nonce + relay hints).
-- Nonces expire after 5 minutes. A maximum of 100 recent nonces are tracked for anti-replay.
+- The legacy helper generates random nonces and maintains a recent-nonce cache; this is not a qualified complete replay-protection or peer-authentication guarantee.
 - After pairing, peer role assignment (`A` or `B`) is determined by lexicographic ordering of public keys.
 
 ### 3.2 Remote Pairing via Mnemonic
@@ -1418,7 +1420,7 @@ keyDerivation.deriveDirectionalKeys(sharedSecret, localPubKey, remotePubKey): Di
 
 ### `StyxEncryptor`
 
-> Encrypts/decrypts messages using ChaCha20-Poly1305. Wire format: `nonce(12) || ciphertext || tag(16)`. Compatible with the Dart `cryptography` package.
+> Encrypts/decrypts messages using ChaCha20-Poly1305. Wire format: `nonce(12) || ciphertext || tag(16)`. Shared primitive names and field lengths do not establish cross-stack ciphertext interoperability with Dart.
 
 #### Constructor
 
@@ -1467,7 +1469,7 @@ encryptor.decrypt(data): Uint8Array
 
 ### `Spake2Session`
 
-> A SPAKE2 session on NIST P-256 that progresses through `init -> messageSent -> completed`. Compatible with the Dart implementation.
+> A reference SPAKE2 session on NIST P-256 that progresses through `init -> messageSent -> completed`; not a qualified complete authenticated-pairing or cross-stack protocol guarantee.
 
 #### Constructor
 
@@ -2120,7 +2122,7 @@ import { EventType } from 'styx-js';
 |-------|-------------|
 | `PruneReason.RETENTION_EXPIRED` | `'retentionExpired'` -- Event exceeded retention policy |
 | `PruneReason.USER_REQUEST` | `'userRequest'` -- User-initiated deletion |
-| `PruneReason.GDPR_ARTICLE_17` | `'gdprArticle17'` -- GDPR right to erasure (unilateral) |
+| `PruneReason.GDPR_ARTICLE_17` | `'gdprArticle17'` -- Legacy reason label, not legal compliance; v1 pruning is disabled |
 
 ---
 
@@ -3868,7 +3870,7 @@ new QrPairingData(publicKey, nonce, relayHints?)
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
 | publicKey | `StyxPublicKey` | Yes | -- | Local Ed25519 public key |
-| nonce | `Uint8Array` | Yes | -- | 16-byte anti-replay nonce |
+| nonce | `Uint8Array` | Yes | -- | 16-byte random nonce field; not a complete replay-protection guarantee |
 | relayHints | `string[]` | No | `[]` | Relay URL hints for the peer |
 
 #### Properties
@@ -3910,7 +3912,7 @@ QrPairingData.fromQrPayload(payload): QrPairingData
 
 ### `QrPairingService`
 
-> QR-based pairing protocol with nonce anti-replay.
+> Legacy QR public-key/nonce exchange helper, not a qualified complete peer-authentication protocol.
 
 #### Constructor
 
@@ -4121,26 +4123,26 @@ remotePairing.dispose(): void
 
 ## 10. Dart <-> JS Interoperability
 
-Styx.js is designed to be wire-compatible with the Dart Styx library. Two peers can communicate across platforms (e.g., a Flutter mobile app paired with a browser-based web app) as long as the following parameters are aligned.
+Selected primitive and application-format vectors exist; they do not establish full ciphertext, pairing or cross-peer interoperability between current Dart and JavaScript builds. The matrix lists reference shapes and shared parameters only, not a qualified cross-platform conversation. Matching a cipher name, nonce length, display code or point format is insufficient.
 
 ### Compatibility Matrix
 
-| Area | Dart | JS | Compatible |
+| Area | Dart reference | JS reference | Comparison scope |
 |------|------|----|------------|
 | Ed25519 key format | 32-byte raw | 32-byte raw | Yes |
 | Ed25519 signatures | 64-byte raw | 64-byte raw | Yes |
 | SHA-256 hashing | `package:crypto` | `@noble/hashes` | Yes |
-| ChaCha20-Poly1305 nonce | 12 bytes | 12 bytes | Yes |
-| ChaCha20-Poly1305 wire format | `nonce(12) \|\| ciphertext \|\| tag(16)` | `nonce(12) \|\| ciphertext \|\| tag(16)` | Yes |
-| HKDF info strings | `styx-send-`, `styx-recv-` | `styx-send-`, `styx-recv-` | Yes |
-| Directional key derivation | Lexicographic pubkey comparison | Lexicographic pubkey comparison | Yes |
-| SPAKE2 curve | P-256 | P-256 | Yes |
-| SPAKE2 point format | Uncompressed (65 bytes) | Uncompressed (65 bytes) | Yes |
-| SPAKE2 M point | RFC 9382 | RFC 9382 | Yes |
-| SPAKE2 N point | RFC 9382 | RFC 9382 | Yes |
-| SPAKE2 transcript | `SHA-256(pA \|\| pB \|\| K)` | `SHA-256(pA \|\| pB \|\| K)` | Yes |
-| Double Check derivation | `SHA-256(key \|\| "styx-double-check-v1")` | `SHA-256(key \|\| "styx-double-check-v1")` | Yes |
-| Double Check format | 6-digit, `num % 1000000` | 6-digit, `num % 1000000` | Yes |
+| ChaCha20-Poly1305 nonce | 12 bytes | 12 bytes | Shape only; no ciphertext interoperability qualification |
+| ChaCha20-Poly1305 wire format | `nonce(12) \|\| ciphertext \|\| tag(16)` | `nonce(12) \|\| ciphertext \|\| tag(16)` | Shape only; no ciphertext interoperability qualification |
+| HKDF info strings | `styx-send-`, `styx-recv-` | `styx-send-`, `styx-recv-` | Reference labels only |
+| Directional key derivation | Lexicographic pubkey comparison | Lexicographic pubkey comparison | Reference ordering only |
+| SPAKE2 curve | P-256 | P-256 | Reference parameter only; no complete protocol qualification |
+| SPAKE2 point format | Uncompressed (65 bytes) | Uncompressed (65 bytes) | Shape only; no complete protocol qualification |
+| SPAKE2 M point | RFC 9382 | RFC 9382 | Reference parameter only |
+| SPAKE2 N point | RFC 9382 | RFC 9382 | Reference parameter only |
+| SPAKE2 transcript | `SHA-256(pA \|\| pB \|\| K)` | `SHA-256(pA \|\| pB \|\| K)` | Reference expression only; no authenticated-pairing qualification |
+| Double Check derivation | `SHA-256(key \|\| "styx-double-check-v1")` | `SHA-256(key \|\| "styx-double-check-v1")` | Display-code helper only |
+| Double Check format | 6-digit, `num % 1000000` | 6-digit, `num % 1000000` | Display format only |
 | Shamir GF(256) polynomial | `x^8 + x^4 + x^3 + x + 1` (0x11B) | `x^8 + x^4 + x^3 + x + 1` (0x11B) | Yes |
 | Shamir share format | `styx-share-v1:{idx}:{b64}` | `styx-share-v1:{idx}:{b64}` | Yes |
 | HLC canonical format | `ISO8601Z-{counter}-{nodeId}` | `ISO8601Z-{counter}-{nodeId}` | Yes |
@@ -4155,7 +4157,7 @@ Styx.js is designed to be wire-compatible with the Dart Styx library. Two peers 
 
 ### Key Alignment Parameters
 
-These parameters MUST match exactly between Dart and JS for cross-platform operation:
+The following reference parameters are useful for format comparisons; matching them is not sufficient to establish cross-platform operation:
 
 1. **ChaCha20-Poly1305 nonce**: Always 12 bytes. The wire format is `nonce(12) || ciphertext || tag(16)`.
 
@@ -4171,7 +4173,7 @@ These parameters MUST match exactly between Dart and JS for cross-platform opera
 
 ### Generating Cross-Platform Test Vectors
 
-To verify interoperability, generate test vectors from one platform and verify on the other:
+The unchanged illustrative snippet below generates selected values for comparison, not proof of complete cryptographic or peer interoperability:
 
 ```js
 import {

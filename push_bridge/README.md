@@ -1,9 +1,12 @@
 # Styx Push Bridge
 
-Stateless, blind Web Push bridge for Styx Chat. It listens to Nostr relays for
-kind-1059 events addressed to registered pubkeys and sends an **empty** Web Push
-to wake the device — the content stays end-to-end encrypted and is never seen by
-the bridge. Its only state is a `pubkey → [subscription]` registry (JSON file).
+Experimental Node/Web Push companion for Styx Chat, distinct from the legacy Go
+`push_bridge_server` scaffold. It listens to Nostr relays for kind-1059 events
+addressed to registered public keys and requests an **empty** Web Push wake-up.
+It persists a `pubkey → [subscription]` registry in a JSON file and keeps
+coalescing and relay-listener state in process memory; it is not stateless.
+Empty wake-up payloads do not hide registration, routing or timing metadata and
+do not establish a service-readiness or anonymity guarantee.
 
 ## Setup
 

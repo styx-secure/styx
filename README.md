@@ -244,28 +244,30 @@ Styx is structured as a monorepo of composable packages, layered bottom-up:
 | `crypto_core` | Ed25519/X25519 keys, SPAKE2, SHA-256, BIP-39, Shamir SSS |
 | `storage` | Drift + SQLCipher encrypted database engine |
 | `ledger_engine` | Append-only hash chain, HLC, vector clocks, merge, pruning |
-| `transport` | Nostr (primary), Email/IMAP (fallback), Tor (overlay), failover engine |
+| `transport` | Nostr and Email/IMAP reference transports and failover; Tor/SOCKS5 routing unavailable |
 | `push_bridge_client` | FCM/APNs wake-up with 3 privacy profiles |
-| `push_bridge_server` | Stateless Go microservice for push notification bridging |
+| `push_bridge_server` | Legacy Go scaffold with process-memory registrations; supplied main uses no relay client and a logging-only sender |
 
 Current test results and path-aware coverage gates are reported by GitHub Actions; fixed totals are
 not used here because the suites change as the protocol and reference implementations evolve.
 
 ## Dart reference capabilities
 
+These are experimental reference components, not a qualified complete peer-authentication or application-integrity system. They are distinct from the JavaScript MLS chat invitation flow. Hashes, signatures, nonce fields and matching display codes alone do not establish those broader guarantees.
+
 ### Pairing
-- **QR Pairing** — Direct public key exchange with anti-replay nonces
-- **Remote Pairing** — BIP-39 mnemonic → SPAKE2 key exchange → 6-digit Double Check code for MITM detection
+- **QR Pairing** — Public-key and random-nonce exchange in the legacy helper
+- **Remote Pairing** — BIP-39 mnemonic, SPAKE2 operations and a 6-digit display-code helper; no complete authenticated-pairing guarantee
 
 ### Transactions
-- Append-only event chain with SHA-256 hashes and Ed25519 signatures
+- Local event-chain construction with SHA-256 hashes and Ed25519 signatures; not a qualified remote-admission or full application-integrity guarantee
 - Event types: `transaction`, `message`, `config`, `sos`, `rekey`, `merge`, `pruneRequest`, `pruneAck`
 - Hybrid Logical Clocks (HLC) for causal ordering across peers
 
 ### Offline & Sync
 - Bounded offline queueing in the reference outbox; no post-reopen sending guarantee
 - Deterministic merge on reconnect (order by vector clock sum, then lexicographic pubkey)
-- Failover transport: Nostr → Email/IMAP → optional Tor overlay
+- Reference failover transports: Nostr → Email/IMAP. Tor/SOCKS5 routing is unavailable: `enableTor: true`, `useTor: true` and `TorTransportDecorator.connect()`/`send()` reject unconditionally with `UnsupportedError`, even with a ready Tor manager; no direct fallback from that opt-in or anonymity guarantee
 
 ### Privacy and retention
 - Three push notification profiles: **Balanced** (no dummies), **Private** (Poisson-distributed dummy pushes), **Paranoid** (dummy pushes with real relay connections)

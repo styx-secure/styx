@@ -1,8 +1,8 @@
 # Esempi di Applicazioni con Styx
 
-Styx è una libreria Dart/Flutter per costruire ledger crittografici sovrani e peer-to-peer. Due peer — **Affidante** e **Custode** — mantengono una catena di eventi condivisa, a prova di manomissione, senza alcun server centrale. Ogni evento è firmato con Ed25519, concatenato con SHA-256 e ordinato causalmente tramite vector clock.
+Styx contiene componenti Dart/Flutter sperimentali di riferimento per ledger peer-to-peer, con firme Ed25519, hash SHA-256 e vector clock. Questi meccanismi non costituiscono un sistema completo qualificato di autenticazione del peer o integrità applicativa; sono distinti dalla chat MLS JavaScript.
 
-Questo documento presenta 10 esempi concreti di applicazioni reali che possono essere costruite con Styx, mostrando come le API si adattano a scenari diversi.
+Questo documento conserva 10 schemi illustrativi storici, non applicazioni qualificate o guide di distribuzione. Gli snippet restano invariati: quelli con `enableTor: true` rifiutano l'inizializzazione con `UnsupportedError`, incondizionatamente e anche con un manager Tor pronto. Non esiste instradamento Tor/SOCKS5 o fallback diretto per quell'opzione; i profili push non garantiscono anonimato o occultamento dei pattern. I nomi GDPR nelle API sono etichette: il pruning Dart rimuove logicamente payload, non dimostra conformità legale né cancellazione di repliche, backup o copie dei destinatari. Il pruning JavaScript v1 è disabilitato. Firme e codici visualizzati non attestano da soli identità umana, autenticazione completa o valore probatorio legale.
 
 ---
 
@@ -12,8 +12,8 @@ Questo documento presenta 10 esempi concreti di applicazioni reali che possono e
 
 **Perché Styx:**
 - Nessun server applicativo dedicato: i messaggi transitano sui relay Nostr come blob opachi (i relay osservano comunque i metadati di trasporto) e vivono permanentemente solo sui dispositivi dei due peer
-- Ogni messaggio è firmato Ed25519 — impossibile falsificare il mittente o alterare il testo
-- Il profilo privacy `paranoid` con Tor maschera completamente i pattern di comunicazione
+- Lo schema usa firme Ed25519; non attesta da solo identità del mittente o integrità applicativa completa
+- Tor non è disponibile; il profilo `paranoid` non attesta anonimato o occultamento completo dei pattern
 - La coda outbox garantisce la consegna anche con connettività intermittente
 - Il pruning bilaterale consente di cancellare consensualmente messaggi specifici
 
@@ -34,6 +34,7 @@ class PrivateMessenger {
       config: LedgerConfig(
         relayUrls: ['wss://relay.damus.io', 'wss://nos.lol'],
         privacyProfile: privacy,
+        // Historical opt-in: true rejects initialization unconditionally.
         enableTor: privacy == PrivacyProfile.paranoid,
         pushBridgeUrl: 'https://push.mymessenger.example',
       ),
@@ -136,7 +137,7 @@ class PrivateMessenger {
     );
   }
 
-  /// Cancellazione unilaterale GDPR.
+  /// Logical payload removal; no legal-compliance or complete-erasure claim.
   Future<void> gdprDeleteMessage(String eventId) async {
     await _ledger.requestPrune(
       targetEventId: eventId,
@@ -152,22 +153,22 @@ class PrivateMessenger {
 ```
 
 **Scenari chiave:**
-- **Conversazione sensibile:** Due giornalisti comunicano con Tor attivo e profilo `paranoid`. I relay Nostr vedono solo blob cifrati e le push dummy mascherano i pattern temporali.
+- **Profilo privacy illustrativo:** Tor non è disponibile; relay e infrastruttura push osservano metadati. Questo schema non è qualificato per comunicazioni sensibili.
 - **Messaggi offline:** Entrambi scrivono messaggi in aereo. All'atterraggio, il merge deterministico linearizza la conversazione senza perdere nessun messaggio.
-- **Diritto all'oblio:** Un utente invoca il GDPR Art. 17 per cancellare unilateralmente il contenuto di un messaggio. L'hash nella catena rimane intatto, ma il payload viene nullificato.
+- **Rimozione logica:** Il motivo API `gdprArticle17` seleziona la rimozione del payload con hash conservato; non attesta conformità GDPR, verificabilità completa né cancellazione di altre copie.
 - **Cambio telefono:** Il protocollo di re-keying (`blessNewDevice`) consente di migrare l'identità crittografica al nuovo dispositivo senza perdere la cronologia.
 
 ---
 
 ## 2. Segnalazioni Anonime su Condizioni Lavorative
 
-**Descrizione:** Un'app che collega un lavoratore (segnalante) con un rappresentante sindacale, un avvocato del lavoro o un ente di tutela. Il lavoratore può segnalare violazioni (sicurezza, straordinari non pagati, mobbing) in modo crittograficamente sicuro. Il ledger crea un registro incontestabile delle segnalazioni, protetto da Tor e push dummy.
+**Descrizione:** Schema illustrativo di dialogo tra lavoratore e referente. Il ledger di riferimento descrive firme e concatenamento degli eventi, non un registro incontestabile o un'applicazione qualificata per segnalazioni sensibili. Tor non è disponibile e le push dummy non attestano anonimato.
 
 **Perché Styx:**
-- Tor + profilo `paranoid` proteggono l'identità del segnalante: nessun osservatore di rete può collegare l'app alla segnalazione
-- Le firme Ed25519 provano che le segnalazioni provengono dal segnalante originale (utile in sede legale), ma la chiave pubblica non è collegata all'identità anagrafica
+- Tor non è disponibile e il profilo `paranoid` non rende anonima l'identità o l'attività di rete
+- Lo schema usa firme Ed25519; non attesta da solo identità umana del segnalante o valore probatorio legale
 - L'SOS integrato consente segnalazioni di emergenza (es. pericolo immediato sul luogo di lavoro)
-- Il pruning GDPR consente al lavoratore di cancellare unilateralmente i propri dati dopo la risoluzione del caso
+- Il pruning di riferimento rimuove logicamente payload; non garantisce cancellazione di tutti i dati o conformità GDPR
 - Il pairing remoto con mnemonic evita qualsiasi incontro fisico tra segnalante e ricevente
 
 **Tipi di evento usati:** `transaction`, `sos`, `message`, `config`
@@ -187,6 +188,7 @@ class WhistleblowerApp {
       config: LedgerConfig(
         relayUrls: ['wss://relay.damus.io', 'wss://nos.lol'],
         privacyProfile: PrivacyProfile.paranoid,
+        // Historical opt-in: Tor routing is unavailable; initialization rejects.
         enableTor: true,
         pushBridgeUrl: 'https://push.workerprotect.example',
       ),
@@ -286,7 +288,7 @@ class WhistleblowerApp {
     );
   }
 
-  /// Il lavoratore esercita il diritto GDPR alla cancellazione dopo la risoluzione.
+  /// Illustrative logical payload removal, not proof of GDPR compliance.
   Future<void> deleteMyReports() async {
     final events = await _ledger.getHistory();
     final myKey = _ledger.identity!.publicKey.toString();
@@ -312,21 +314,21 @@ class WhistleblowerApp {
 ```
 
 **Scenari chiave:**
-- **Segnalazione di straordinari non pagati:** Il lavoratore documenta le violazioni nel tempo. Ogni segnalazione è firmata e timestampata — il datore di lavoro non può sostenere che le prove siano state fabbricate retroattivamente.
+- **Segnalazione di straordinari non pagati:** Firme e timestamp sono dati tecnici; non attestano da soli veridicità o data certa delle segnalazioni.
 - **Pericolo immediato:** Un lavoratore scopre una violazione grave della sicurezza (es. cavi scoperti, assenza di DPI). L'SOS con geolocalizzazione raggiunge immediatamente il rappresentante sindacale.
-- **Anonimato di rete:** Con Tor attivo e profilo `paranoid`, nemmeno l'amministratore IT dell'azienda può rilevare che il lavoratore usa l'app. Le push dummy mascherano i pattern temporali.
-- **Caso risolto:** Dopo la chiusura del procedimento, il lavoratore cancella unilateralmente tutti i suoi dati personali (GDPR Art. 17), mantenendo l'integrità della catena hash.
+- **Limite di rete:** Tor non è disponibile; il profilo `paranoid` e le push dummy non attestano anonimato contro osservatori di rete.
+- **Caso risolto:** La rimozione logica dei payload selezionati non attesta cancellazione di tutti i dati personali, conformità GDPR o verificabilità completa della catena.
 
 ---
 
 ## 3. Diario Clinico Paziente-Medico
 
-**Descrizione:** Un'app in cui medico e paziente co-gestiscono un diario clinico privato. Il medico registra visite, prescrizioni, parametri vitali; il paziente registra sintomi, aderenza terapeutica, effetti collaterali. Il ledger crea un fascicolo sanitario bilaterale incontestabile, senza dipendere da piattaforme cloud sanitarie.
+**Descrizione:** Schema illustrativo di diario clinico tra medico e paziente, con visite, prescrizioni, parametri e sintomi. Il ledger di riferimento non attesta un fascicolo sanitario incontestabile o un'applicazione qualificata per dati clinici.
 
 **Perché Styx:**
-- I dati sanitari non transitano mai su server centrali — conformità massima con la privacy del paziente
-- Ogni annotazione è firmata dal suo autore (medico o paziente): attribuzione certa e immutabile
-- Il profilo `private` protegge i metadati sanitari nelle push notification
+- Lo schema non attesta conformità legale o riservatezza completa dei dati clinici
+- Le firme delle annotazioni non attestano da sole attribuzione umana o immutabilità applicativa completa
+- Il profilo `private` non attesta protezione dei metadati di registrazione, instradamento e temporizzazione delle push
 - Il backup Shamir consente al paziente di distribuire l'accesso alla propria identità tra familiari di fiducia
 - La retention policy gestisce automaticamente la scadenza dei dati clinici
 
@@ -441,7 +443,7 @@ class ClinicalDiaryApp {
         .toList();
   }
 
-  /// Paziente esercita il diritto GDPR alla cancellazione dei propri dati.
+  /// Illustrative logical payload removal, not proof of GDPR compliance.
   Future<void> patientGdprDeletion(String eventId) async {
     await _ledger.requestPrune(
       targetEventId: eventId,
@@ -453,7 +455,7 @@ class ClinicalDiaryApp {
 
 **Scenari chiave:**
 - **Aderenza terapeutica:** Il medico verifica che il paziente assume regolarmente i farmaci. Ogni conferma è firmata dal paziente — log di aderenza verificabile.
-- **Secondo parere:** Il paziente mostra il diario clinico a un altro medico. La catena è validabile con `validateChain()`: il secondo medico può verificare che nessun dato è stato alterato.
+- **Secondo parere:** `validateChain()` è un'operazione del riferimento, non una garanzia completa di autenticità o inalterabilità del diario clinico.
 - **Paziente incapacitato:** Due familiari combinano le loro share Shamir (soglia 2/3) per accedere al diario clinico e informare il medico curante.
 - **Cambio medico:** Il paziente crea un nuovo ledger con il nuovo medico; il vecchio diario resta intatto e verificabile come archivio storico.
 
@@ -461,12 +463,12 @@ class ClinicalDiaryApp {
 
 ## 4. Notarizzazione Prove Digitali (Due Testimoni)
 
-**Descrizione:** Un'app in cui due parti fungono da "testimoni digitali" reciproci per notarizzare l'esistenza di documenti, foto, video o altri file digitali. L'hash SHA-256 del file viene registrato sul ledger condiviso, creando una prova crittografica di esistenza a una data certa. Nessuna blockchain pubblica, nessun costo di transazione.
+**Descrizione:** Schema illustrativo per registrare hash SHA-256 di documenti, foto o altri file. L'hash e il ledger di riferimento non attestano da soli provenienza, esistenza a data certa o valore probatorio legale.
 
 **Perché Styx:**
 - La catena hash SHA-256 crea una timeline verificabile di notarizzazioni
 - Entrambi i peer possiedono una copia del ledger — nessun singolo punto di fallimento
-- Le firme Ed25519 identificano chi ha presentato ogni documento
+- Le firme Ed25519 non attestano da sole l'identità umana di chi presenta un documento
 - Il vector clock fornisce ordinamento causale preciso anche senza server di timestamp centralizzato
 - Nessun costo per notarizzazione (a differenza delle soluzioni blockchain)
 
@@ -573,9 +575,9 @@ class DigitalNotaryApp {
 ```
 
 **Scenari chiave:**
-- **Proprietà intellettuale:** Un inventore notarizza i bozzetti del suo brevetto. Il partner (avvocato, socio) funge da secondo testimone. L'hash e il timestamp sono prove crittografiche di anteriorità.
-- **Documentazione immobiliare:** Proprietario e inquilino fotografano lo stato dell'immobile prima dell'affitto. Le foto vengono notarizzate su Styx: nessuno può contestare lo stato originale alla riconsegna.
-- **Verifica indipendente:** Un perito può validare con `validateChain()` che nessun evento è stato inserito, rimosso o alterato retroattivamente nella catena di notarizzazioni.
+- **Proprietà intellettuale:** Hash e timestamp dei bozzetti sono dati tecnici, non prova autonoma di anteriorità.
+- **Documentazione immobiliare:** Registrare l'hash di una foto non attesta da solo lo stato reale dell'immobile o la data dello scatto.
+- **Verifica indipendente:** `validateChain()` non costituisce una garanzia completa di autenticità, completezza o inalterabilità della storia applicativa.
 
 ---
 
@@ -584,11 +586,11 @@ class DigitalNotaryApp {
 **Descrizione:** Un'app per genitori separati che gestiscono la custodia condivisa dei figli. Registra scambi di custodia, spese per i figli, comunicazioni importanti e accordi. Ogni azione è firmata e verificabile — utile anche in contesti legali.
 
 **Perché Styx:**
-- Il ledger firmato crea un registro legalmente rilevante degli scambi di custodia
-- I messaggi firmati sono prove crittografiche di comunicazioni avvenute
-- Il pruning unilaterale (GDPR Art. 17) consente a un genitore di rimuovere dati personali specifici
-- L'architettura senza server impedisce a terze parti di accedere a dati familiari sensibili
-- Con Tor + profilo `paranoid`, nemmeno i relay Nostr possono correlare i pattern di comunicazione
+- Il ledger firmato non attesta da solo valore probatorio legale degli scambi di custodia
+- I messaggi firmati sono dati tecnici, non prova autonoma di fatti avvenuti nel mondo reale
+- Il pruning unilaterale di riferimento rimuove logicamente payload selezionati; non attesta conformità GDPR o cancellazione delle altre copie
+- Lo schema non attesta protezione completa dei dati familiari; le infrastrutture osservano metadati
+- Tor non è disponibile; il profilo `paranoid` non impedisce la correlazione dei metadati osservabili dai relay
 
 **Tipi di evento usati:** `transaction`, `message`, `config`
 
@@ -607,6 +609,7 @@ class CustodyApp {
       config: LedgerConfig(
         relayUrls: ['wss://relay.damus.io', 'wss://nos.lol'],
         privacyProfile: PrivacyProfile.paranoid,
+        // Historical opt-in: Tor routing is unavailable; initialization rejects.
         enableTor: true,
       ),
       ledgerStore: MyLedgerStore(),
@@ -680,7 +683,7 @@ class CustodyApp {
     return summary;
   }
 
-  /// Esercita il diritto GDPR alla cancellazione di un evento specifico.
+  /// Illustrative logical payload removal, not proof of GDPR compliance.
   Future<void> gdprDelete(String eventId) async {
     await _ledger.requestPrune(
       targetEventId: eventId,
@@ -699,21 +702,21 @@ class CustodyApp {
 ```
 
 **Scenari chiave:**
-- **Contestazione in tribunale:** Un genitore nega uno scambio di custodia. Il ledger contiene l'evento firmato con la sua chiave privata — prova crittografica inconfutabile.
-- **Privacy massima:** Con Tor attivo e profilo `paranoid`, nemmeno i relay Nostr possono correlare i pattern di comunicazione tra i genitori.
-- **Diritto all'oblio:** Un genitore esercita il GDPR Art. 17 per cancellare unilateralmente il contenuto di messaggi specifici, mantenendo la struttura della catena intatta.
+- **Contestazione:** Un evento firmato è un dato tecnico; non costituisce da solo prova inconfutabile di uno scambio avvenuto nel mondo reale.
+- **Limite privacy:** Tor non è disponibile; i profili push non impediscono la correlazione dei metadati osservabili dai relay.
+- **Rimozione logica:** Rimuovere il payload non attesta conformità GDPR, verificabilità completa o cancellazione di altre copie.
 
 ---
 
 ## 6. Contratti Freelancer-Cliente
 
-**Descrizione:** Un'app per freelancer e clienti che formalizza accordi, milestone e pagamenti su un ledger P2P. Ogni proposta, accettazione, consegna e conferma di pagamento è un evento firmato. La catena hash impedisce modifiche retroattive — nessuna delle due parti può alterare i termini dopo l'accordo.
+**Descrizione:** Schema illustrativo per proposte, accettazioni, consegne e conferme di pagamento come eventi firmati. Firme e catena hash non attestano un'integrità applicativa completa o l'immutabilità degli accordi.
 
 **Perché Styx:**
 - La doppia firma (entrambi i peer firmano i propri eventi) crea un registro bilaterale di impegni
 - Il merge deterministico garantisce che anche accordi creati simultaneamente convergano
 - La retention policy automatica gestisce la scadenza della documentazione contrattuale
-- L'assenza di server elimina il rischio di data breach su piattaforme terze
+- Lo schema non elimina i rischi di esposizione dei dati o dei metadati presso terze parti
 
 **Tipi di evento usati:** `transaction`, `message`, `config`
 
@@ -828,19 +831,19 @@ class FreelanceContractApp {
 ```
 
 **Scenari chiave:**
-- **Disputa su una milestone:** Il freelancer dichiara di aver completato il lavoro. L'evento con `deliverableHash` è firmato e timestampato — il cliente non può negare di aver ricevuto il deliverable.
-- **Pagamento contestato:** Ogni conferma di pagamento è un evento firmato dal cliente. La catena hash impedisce di rimuoverlo o modificarlo retroattivamente.
+- **Disputa su una milestone:** L'evento con `deliverableHash` non attesta da solo completamento o ricezione del lavoro.
+- **Pagamento contestato:** Firme e catena hash non attestano da sole un pagamento reale o l'integrità applicativa completa della cronologia.
 - **Scadenza documentale:** Dopo 5 anni, la retention policy identifica le comunicazioni informali scadute per il pruning, mantenendo intatti gli eventi transazionali (proposte, accettazioni, pagamenti).
 
 ---
 
 ## 7. App di Accountability (Sobrietà, Fitness, Studio)
 
-**Descrizione:** Un'app in cui due persone si supportano reciprocamente nel raggiungere un obiettivo personale: sobrietà, fitness, studio, o qualsiasi abitudine. Ogni check-in giornaliero è un evento firmato, e il partner di accountability vede i progressi in tempo reale. L'integrità crittografica impedisce di falsificare i check-in — la matematica ti tiene onesto.
+**Descrizione:** Schema illustrativo per registrare check-in firmati tra due persone. Questi eventi non attestano da soli progressi reali, onestà del contenuto o integrità applicativa completa.
 
 **Perché Styx:**
-- I check-in firmati sono prove crittografiche di impegno — impossibile falsificare o retrodatare i progressi
-- La privacy P2P protegge dati personali sensibili (stato di sobrietà, peso, etc.) da server terzi
+- I check-in firmati sono dati tecnici; firme e orologi non attestano da soli veridicità o tempo reale dei progressi
+- Lo schema non è qualificato per dati personali sensibili né attesta riservatezza completa rispetto a terze parti
 - La sincronizzazione offline consente check-in in qualsiasi momento e luogo
 - Il pruning bilaterale permette di rimuovere consensualmente i dati dettagliati dopo il raggiungimento dell'obiettivo
 
@@ -950,9 +953,9 @@ class AccountabilityApp {
 ```
 
 **Scenari chiave:**
-- **Check-in falsificato:** Impossibile. Ogni check-in è firmato con la chiave Ed25519 dell'utente e timestampato con HLC. Non si può retrodatare o modificare un evento già nella catena.
-- **Privacy dei dati sensibili:** I dati di sobrietà o peso non passano mai per un server cloud. Il profilo `private` aggiunge push dummy per mascherare i pattern temporali.
-- **Obiettivo raggiunto:** Entrambi i partner concordano di rimuovere i dati dettagliati tramite pruning bilaterale, mantenendo solo la struttura della catena come prova dell'impegno completato.
+- **Attendibilità del check-in:** Firme Ed25519 e timestamp HLC non attestano da soli veridicità, tempo reale o integrità applicativa completa.
+- **Privacy dei dati sensibili:** Il profilo `private` e le push dummy non attestano occultamento dei metadati o dei pattern temporali.
+- **Obiettivo raggiunto:** La rimozione logica bilaterale dei payload non attesta cancellazione delle altre copie, verificabilità completa o raggiungimento reale dell'obiettivo.
 
 ---
 
@@ -962,9 +965,9 @@ class AccountabilityApp {
 
 **Perché Styx:**
 - Il backup Shamir divide la chiave privata tra più eredi con soglia configurabile
-- Il ledger firmato crea un inventario patrimoniale verificabile e immutabile
+- Il ledger firmato di riferimento non attesta un inventario patrimoniale completo, immutabile o qualificato
 - Il re-keying consente il trasferimento formale dell'identità a un erede
-- Tor + privacy `private` proteggono i dati patrimoniali da occhi indiscreti
+- Tor non è disponibile; il profilo `private` non attesta anonimato o protezione completa dei dati patrimoniali
 - Nessuna retention policy: i dati patrimoniali devono persistere indefinitamente
 
 **Tipi di evento usati:** `transaction`, `message`, `config`
@@ -984,6 +987,7 @@ class DigitalEstateApp {
       config: LedgerConfig(
         relayUrls: ['wss://relay.damus.io', 'wss://nos.lol'],
         privacyProfile: PrivacyProfile.private,
+        // Historical opt-in: Tor routing is unavailable; initialization rejects.
         enableTor: true,
         // Nessuna retention policy: i dati patrimoniali sono permanenti.
       ),
@@ -1098,12 +1102,12 @@ class DigitalEstateApp {
 
 ## 9. Tracciamento Consegne Peer-to-Peer
 
-**Descrizione:** Un'app per il tracciamento di consegne dirette tra un mittente e un corriere (o tra privati). Ogni passaggio di mano, checkpoint e conferma di ricezione è un evento firmato. Ideale per consegne di valore, documenti legali o farmaci dove serve una catena di custodia verificabile.
+**Descrizione:** Schema illustrativo per checkpoint e conferme firmati tra mittente e corriere. Non è un'applicazione qualificata per consegne di valore, documenti legali o farmaci, né una garanzia completa di catena di custodia.
 
 **Perché Styx:**
 - Ogni passaggio di mano è un evento firmato da chi lo effettua — catena di custodia crittografica
 - Il pairing QR consente di collegare mittente e corriere al momento del ritiro
-- La geolocalizzazione nel payload crea un tracciamento verificabile del percorso
+- La geolocalizzazione nel payload non attesta da sola il percorso reale o la provenienza del dato
 - La sincronizzazione offline gestisce consegne in aree con copertura intermittente
 
 **Tipi di evento usati:** `transaction`, `message`, `config`
@@ -1234,22 +1238,22 @@ class DeliveryTrackingApp {
 ```
 
 **Scenari chiave:**
-- **Pacco di valore:** Il mittente e il corriere si collegano via QR al ritiro. Ogni checkpoint è firmato dal corriere — prova incontestabile del percorso effettuato.
-- **Consegna contestata:** Il destinatario nega di aver ricevuto il pacco. L'evento `delivery_confirmed` firmato è la prova crittografica della consegna avvenuta.
+- **Pacco di valore:** Lo schema usa QR e checkpoint firmati; non attesta un'autenticazione completa o prova incontestabile del percorso reale.
+- **Consegna contestata:** L'evento `delivery_confirmed` firmato non attesta da solo una consegna avvenuta nel mondo reale.
 - **Zone senza copertura:** Il corriere attraversa aree senza rete. Gli eventi vengono accodati nell'outbox locale e sincronizzati al rientro della copertura.
 
 ---
 
 ## 10. Caregiver / Assistenza Anziani con SOS
 
-**Descrizione:** Un'app che collega un caregiver (familiare o professionista) con un assistito anziano. Registra visite, somministrazione farmaci, parametri vitali e segnalazioni di emergenza. Il ledger crittografico crea un registro incontestabile delle cure prestate, e l'SOS integrato fornisce un canale di emergenza immediato.
+**Descrizione:** Schema illustrativo per visite, farmaci, parametri e segnalazioni tra caregiver e assistito. Il ledger non attesta un registro incontestabile delle cure prestate o un'applicazione qualificata; l'SOS di riferimento non è un servizio di emergenza.
 
 **Perché Styx:**
 - L'SOS integrato permette all'anziano di inviare un segnale di emergenza con geolocalizzazione
-- Ogni azione del caregiver è firmata e timestampata — accountability totale sulle cure prestate
-- Il profilo privacy `private` protegge i metadati sanitari nelle push notification
+- Firme e timestamp non attestano da soli veridicità, data certa o completezza delle cure registrate
+- Il profilo privacy `private` non attesta protezione dei metadati di registrazione, instradamento e temporizzazione delle push
 - Il backup Shamir permette all'anziano di distribuire l'accesso alla propria identità tra familiari fidati
-- La catena hash rende il registro delle cure verificabile da terzi (familiari, ispettori)
+- La catena hash non attesta da sola integrità applicativa completa o correttezza clinica del registro
 
 **Tipi di evento usati:** `transaction`, `sos`, `message`, `config`
 
@@ -1365,8 +1369,8 @@ class CaregiverApp {
 ```
 
 **Scenari chiave:**
-- **Caduta dell'anziano:** L'app rileva una caduta e invia un SOS con geolocalizzazione. Il caregiver riceve una push notification privata (senza esporre dati sanitari al provider push).
-- **Verifica delle cure:** Un familiare può validare l'intera catena con `validateChain()` per verificare che il registro delle cure non sia stato alterato dal caregiver.
+- **Caduta dell'anziano:** Lo schema descrive un evento SOS, non un servizio di emergenza qualificato; le push non attestano riservatezza completa dei dati o dei metadati.
+- **Verifica delle cure:** `validateChain()` è un'operazione di riferimento, non una garanzia completa di autenticità, completezza o inalterabilità delle cure registrate.
 - **Cambio telefono dell'anziano:** Il protocollo di re-keying consente la migrazione dell'identità al nuovo dispositivo tramite blessing dal vecchio.
 - **Anziano incapacitato:** Due familiari combinano le loro share Shamir per accedere al registro clinico e informare il medico curante.
 
@@ -1374,15 +1378,17 @@ class CaregiverApp {
 
 ## Riepilogo delle Feature Styx per Caso d'Uso
 
-| Applicazione | Hash Chain | Firme Ed25519 | SOS | Pruning GDPR | Shamir Backup | Tor | Push Privacy | Pairing QR | Pairing Remoto | Retention Policy |
+Le spunte indicano soltanto componenti richiamati dagli schemi storici, non capacità applicative qualificate. La rimozione è logica e non attesta conformità GDPR. Tor è indisponibile in tutti i casi.
+
+| Applicazione | Hash Chain | Firme Ed25519 | SOS | Rimozione logica | Shamir Backup | Tor | Push Privacy | Pairing QR | Pairing Remoto | Retention Policy |
 |---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| Messaggistica P2P | ✓ | ✓ | | ✓ | | ✓ | ✓ | ✓ | ✓ | |
-| Segnalazioni lavorative | ✓ | ✓ | ✓ | ✓ | | ✓ | ✓ | | ✓ | |
+| Messaggistica P2P | ✓ | ✓ | | ✓ | | — | ✓ | ✓ | ✓ | |
+| Segnalazioni lavorative | ✓ | ✓ | ✓ | ✓ | | — | ✓ | | ✓ | |
 | Diario clinico | ✓ | ✓ | | ✓ | ✓ | | ✓ | ✓ | | ✓ |
 | Notarizzazione | ✓ | ✓ | | | | | | ✓ | ✓ | |
-| Custodia figli | ✓ | ✓ | | ✓ | | ✓ | ✓ | | ✓ | |
+| Custodia figli | ✓ | ✓ | | ✓ | | — | ✓ | | ✓ | |
 | Contratti freelancer | ✓ | ✓ | | | | | | ✓ | ✓ | ✓ |
 | Accountability | ✓ | ✓ | | ✓ | | | ✓ | ✓ | ✓ | |
-| Eredità digitale | ✓ | ✓ | | | ✓ | ✓ | ✓ | ✓ | | |
+| Eredità digitale | ✓ | ✓ | | | ✓ | — | ✓ | ✓ | | |
 | Consegne P2P | ✓ | ✓ | | | | | ✓ | ✓ | | ✓ |
 | Caregiver con SOS | ✓ | ✓ | ✓ | | ✓ | | ✓ | ✓ | | |
