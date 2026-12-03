@@ -199,7 +199,7 @@ await styx.initialize();
 final qr = styx.generatePairingQr();
 // ... show QR to peer, scan theirs ...
 
-// 4. Send a transaction
+// 4. Append a local transaction event; no peer delivery
 await styx.sendTransaction(
   Uint8List.fromList(utf8.encode('{"amount": 42.50, "desc": "Cena"}')),
 );
@@ -207,7 +207,7 @@ await styx.sendTransaction(
 // 5. Read history
 final history = await styx.getHistory();
 
-// 6. Logical pruning (not proof of legal compliance or physical erasure)
+// 6. Construct a local request only; no append, delivery or payload removal
 await styx.requestPrune(targetEventId: history.last.eventId);
 
 // 7. Backup identity (Shamir 2-of-3)
@@ -228,7 +228,7 @@ Styx is structured as a monorepo of composable packages, layered bottom-up:
 ├──────────────┬──────────────┬───────────────────────────┤
 │  transport   │ push_bridge  │      ledger_engine        │
 │  Nostr·Email │ FCM/APNs     │  Hash chain · HLC · Merge │
-│  Tor·Outbox  │ Privacy      │  Pruning · VectorClock    │
+│  Outbox      │ Privacy      │  Pruning · VectorClock    │
 ├──────────────┴──────────────┴───────────────────────────┤
 │                     storage                             │
 │              Drift + SQLCipher (AES-256)                │
@@ -244,34 +244,36 @@ Styx is structured as a monorepo of composable packages, layered bottom-up:
 | `crypto_core` | Ed25519/X25519 keys, SPAKE2, SHA-256, BIP-39, Shamir SSS |
 | `storage` | Drift + SQLCipher encrypted database engine |
 | `ledger_engine` | Append-only hash chain, HLC, vector clocks, merge, pruning |
-| `transport` | Nostr (primary), Email/IMAP (fallback), Tor (overlay), failover engine |
+| `transport` | Nostr and Email/IMAP reference transports and failover; Tor/SOCKS5 routing unavailable |
 | `push_bridge_client` | FCM/APNs wake-up with 3 privacy profiles |
-| `push_bridge_server` | Stateless Go microservice for push notification bridging |
+| `push_bridge_server` | Legacy Go scaffold with process-memory registrations; supplied main uses no relay client and a logging-only sender |
 
 Current test results and path-aware coverage gates are reported by GitHub Actions; fixed totals are
 not used here because the suites change as the protocol and reference implementations evolve.
 
 ## Dart reference capabilities
 
+These are experimental reference components, not a qualified complete peer-authentication or application-integrity system. They are distinct from the JavaScript MLS chat invitation flow. Hashes, signatures, nonce fields and matching display codes alone do not establish those broader guarantees.
+
 ### Pairing
-- **QR Pairing** — Direct public key exchange with anti-replay nonces
-- **Remote Pairing** — BIP-39 mnemonic → SPAKE2 key exchange → 6-digit Double Check code for MITM detection
+- **QR Pairing** — Public-key and random-nonce exchange in the legacy helper
+- **Remote Pairing** — BIP-39 mnemonic, SPAKE2 operations and a 6-digit display-code helper; no complete authenticated-pairing guarantee
 
 ### Transactions
-- Append-only event chain with SHA-256 hashes and Ed25519 signatures
+- Local event-chain construction with SHA-256 hashes and Ed25519 signatures; not a qualified remote-admission or full application-integrity guarantee
 - Event types: `transaction`, `message`, `config`, `sos`, `rekey`, `merge`, `pruneRequest`, `pruneAck`
 - Hybrid Logical Clocks (HLC) for causal ordering across peers
 
 ### Offline & Sync
 - Bounded offline queueing in the reference outbox; no post-reopen sending guarantee
-- Deterministic merge on reconnect (order by vector clock sum, then lexicographic pubkey)
-- Failover transport: Nostr → Email/IMAP → optional Tor overlay
+- Reference deterministic-merge helper (order by vector clock sum, then lexicographic pubkey); the Dart facade creates local events, not an operational peer-delivery/synchronization flow
+- Reference failover transports: Nostr → Email/IMAP. Tor/SOCKS5 routing is unavailable: `enableTor: true`, `useTor: true` and `TorTransportDecorator.connect()`/`send()` reject unconditionally with `UnsupportedError`, even with a ready Tor manager; no direct fallback from that opt-in or anonymity guarantee
 
 ### Privacy and retention
-- Three push notification profiles: **Balanced** (no dummies), **Private** (Poisson-distributed dummy pushes), **Paranoid** (dummy pushes with real relay connections)
-- Bilateral pruning protocol: `PRUNE_REQUEST` → `PRUNE_ACK` → payload removed, hash preserved
+- Reference client profiles: **Balanced**, **Private** (local dummy-payload discard), **Paranoid** (relay-connection callback for dummy payloads). The supplied Go scaffold does not deliver FCM/APNs notifications; these profiles do not establish traffic-pattern or metadata privacy
+- Reference bilateral pruning components: request/acknowledgment event helpers and explicit local payload-removal methods retaining the stored hash field; the facade does not orchestrate peer delivery or automatic execution
 - Application-directed removal; no guarantee of physical erasure from backups, replicas, restored snapshots or copies held by recipients
-- Configurable retention policies with automatic expiration
+- Configurable reference retention policies that identify expired events; not automatic payload removal by the facade
 
 The SDK provides mechanisms for signed state transitions and application-directed retention. It does not establish GDPR compliance or guarantee erasure from backups, replicas, restored snapshots or copies held by recipients.
 
@@ -327,10 +329,10 @@ styx/
 │   ├── crypto_core/           # Identity & cryptography primitives
 │   ├── storage/               # Encrypted persistence (Drift + SQLCipher)
 │   ├── ledger_engine/         # Event chain, clocks, merge, pruning
-│   ├── transport/             # Nostr, Email, Tor, failover, outbox
+│   ├── transport/             # Nostr, Email, failover, outbox; Tor unavailable
 │   ├── push_bridge_client/    # Flutter push notification client
 │   └── styx/                  # Public façade (SovereignLedger)
-├── push_bridge_server/        # Go microservice for push bridging
+├── push_bridge_server/        # Legacy Go scaffold; logging-only supplied sender for push bridging
 ├── test_integration/          # Cross-package integration tests
 └── docs/                      # Architecture, security, API, and historical records
 ```

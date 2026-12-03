@@ -44,7 +44,7 @@ Documentazione API completa per la libreria Styx — ledger crittografici sovran
 
 ### Cos'è Styx
 
-Styx è una libreria Dart/Flutter per costruire ledger crittografici sovrani, peer-to-peer. Due peer — chiamati **Affidante** e **Custode** — mantengono una catena di eventi condivisa e a prova di manomissione senza alcun server centrale. Ogni evento è firmato con Ed25519, concatenato tramite hash con SHA-256 e ordinato causalmente tramite vector clock.
+Styx offre componenti di riferimento Dart/Flutter per catene locali di eventi firmati e interfacce relative ai peer. I ruoli dei peer si chiamano **Affidante** e **Custode**. I componenti usano firme Ed25519, collegamenti hash SHA-256 e vector clock; questi meccanismi non attestano integrità applicativa completa né un flusso operativo di sincronizzazione del ledger condiviso.
 
 ### Architettura a Livelli
 
@@ -62,13 +62,15 @@ Styx è una libreria Dart/Flutter per costruire ledger crittografici sovrani, pe
 └─────────────────────────────────────────────┘
 ```
 
+Le API storiche di pairing e ledger descritte sotto sono componenti sperimentali di riferimento, distinti dal flusso di invito della chat MLS JavaScript. Campi nonce, codici visualizzati, hash e firme non costituiscono un sistema completo qualificato di autenticazione del peer o integrità applicativa.
+
 ### Flusso Tipico
 
 1. **Generare identità** — coppia di chiavi Ed25519 tramite `IdentityManager`.
-2. **Pairing** — Scambio di chiavi pubbliche tramite codice QR (locale) o mnemonica BIP-39 (remoto).
-3. **Scambio eventi** — Aggiungere eventi firmati alla catena di hash, sincronizzazione tramite relay Nostr.
+2. **Riferimenti di pairing** — Helper QR e mnemonici; il chiamante orchestra esplicitamente messaggi del servizio remoto, trasporto e assegnazione della chiave peer, non uno scambio di chiavi tramite sola mnemonica.
+3. **Creare eventi locali** — Aggiungere eventi firmati alla catena di hash locale; la facciata Dart non fornisce un flusso operativo di consegna/sincronizzazione tra peer.
 4. **Risolvere fork** — Merge deterministico quando i peer producono eventi concorrenti.
-5. **Pruning** — Cancellazione del payload bilaterale o unilaterale conforme al GDPR.
+5. **Pruning** — Rimozione logica del payload diretta dall'applicazione; non conformità GDPR né cancellazione di repliche, backup o copie dei destinatari.
 
 ---
 
@@ -147,12 +149,14 @@ if (result.isValid) {
 
 **Note:**
 - Il payload QR è di circa 80–120 byte (chiave pubblica codificata in Base64 + nonce + suggerimenti relay).
-- I nonce scadono dopo 5 minuti. Vengono tracciati al massimo 100 nonce recenti per la protezione anti-replay.
+- L'helper genera nonce casuali e mantiene una cache di nonce recenti. Questo non costituisce una garanzia completa qualificata di protezione dai replay o autenticazione del peer.
 - Dopo il pairing, l'assegnazione del ruolo del peer (`A` o `B`) è determinata dall'ordinamento lessicografico delle chiavi pubbliche.
 
 ### 3.2 Pairing Remoto tramite Mnemonica
 
-**Scenario:** Due utenti non si trovano fisicamente nello stesso luogo. Condividono una mnemonica BIP-39 fuori banda (ad es. per telefono) e completano lo scambio di chiavi SPAKE2 con verifica Double Check.
+**Scenario:** Helper locali storici per mnemonica, distinti dagli inviti chat MLS. La facciata non scambia messaggi SPAKE2: l'applicazione deve orchestrare separatamente i messaggi di `RemotePairingService` sul proprio canale e lo scambio delle chiavi peer. Codici visualizzati corrispondenti o stato locale `ready` non attestano autenticazione completa del peer o connettività operativa.
+
+Lo snippet conservato è storico e non eseguibile contro le firme Dart correnti di risponditore/conferma. Non è una ricetta di pairing attuale.
 
 **Prerequisiti:** Entrambi i dispositivi hanno inizializzato `SovereignLedger` nello stato `unpaired`.
 
@@ -166,8 +170,8 @@ final mnemonic = await ledgerA.startRemotePairing();
 // User enters the mnemonic received from Device A
 await ledgerB.startRemotePairing(existingMnemonic: mnemonic);
 
-// Both devices derive SPAKE2 session from the mnemonic.
-// After SPAKE2 completes, both get a 6-digit Double Check code.
+// The Dart facade only generates a local mnemonic; it does not join a responder.
+// Separate application-managed service exchange is needed before a display code.
 
 // === Both devices ===
 final code = await ledger.getDoubleCheckCode();
@@ -184,29 +188,29 @@ await ledger.confirmPairing(peerAlias: 'Bob');
 - Il codice Double Check è derivato dalla chiave di sessione SPAKE2 tramite troncamento SHA-256 a 6 cifre decimali.
 - Flusso degli stati: `idle → mnemonicGenerated → waitingForPeer → spake2InProgress → doubleCheckPending → completed`.
 
-### 3.3 Invio e Ricezione di Transazioni
+### 3.3 Creazione Locale di Eventi e Sottoscrizioni di Riferimento
 
-**Scenario:** Due peer accoppiati scambiano eventi firmati sul ledger condiviso.
+**Scenario:** Creare eventi firmati locali e osservare le superfici storiche di sottoscrizione. La facciata Dart aggiunge eventi localmente; queste chiamate non forniscono consegna tramite trasporto/outbox o sincronizzazione tra peer.
 
 **Prerequisiti:** Entrambi i dispositivi sono accoppiati (`StyxState.ready`).
 
 ```dart
-// Send a transaction
+// Create a local transaction (historical API name retained)
 await ledger.sendTransaction(
   payload: utf8.encode(jsonEncode({'amount': 100, 'note': 'Dinner'})),
 );
 
-// Send a text message
+// Create a local text event (not peer delivery)
 await ledger.sendMessage(
   payload: utf8.encode('Thanks for dinner!'),
 );
 
-// Send a config event
+// Create a local config event
 await ledger.sendConfig(
   payload: utf8.encode(jsonEncode({'theme': 'dark'})),
 );
 
-// Listen for incoming events
+// Historical subscription surface; no peer-delivery guarantee
 final stream = ledger.eventStream;
 stream.remoteEvents.listen((event) {
   print('Received ${event.eventType} from peer');
@@ -221,11 +225,11 @@ stream.eventsByType(EventType.transaction).listen((event) {
 
 **Note:**
 - Ogni evento include: hash precedente, vector clock, timestamp HLC, payload, chiave pubblica del mittente e firma Ed25519.
-- Gli eventi vengono consegnati in ordine causale tramite la coda outbox.
+- Il percorso di creazione eventi della facciata Dart aggiunge localmente; questo snippet non attesta consegna causale tra peer o ricezione.
 
 ### 3.4 Gestione SOS
 
-**Scenario:** Un utente invia un segnale di emergenza al proprio peer.
+**Scenario:** Creare un evento SOS locale. La facciata di riferimento non è un servizio di emergenza operativo e queste chiamate non attestano consegna o ricezione da parte del peer.
 
 **Prerequisiti:** Stato accoppiato.
 
@@ -246,9 +250,9 @@ ledger.eventStream.eventsByType(EventType.sos).listen((event) {
 });
 ```
 
-### 3.5 Pruning GDPR (Bilaterale e Unilaterale)
+### 3.5 Rimozione Logica del Payload (Bilaterale e Unilaterale)
 
-**Scenario:** Un utente desidera eliminare il payload di uno specifico evento dal ledger preservando l'integrità della catena di hash.
+**Scenario:** Un utente richiede la rimozione logica del payload di uno specifico evento. Gli hash conservati non attestano verificabilità completa né cancellazione delle altre copie.
 
 **Prerequisiti:** Stato accoppiato con eventi esistenti.
 
@@ -257,29 +261,29 @@ ledger.eventStream.eventsByType(EventType.sos).listen((event) {
 final events = await ledger.getHistory();
 final targetEvent = events.first;
 
-// Request bilateral prune (asks peer to also delete)
+// Construct a local request event; this facade does not deliver it to a peer
 await ledger.requestPrune(
   targetEventId: targetEvent.eventId,
   reason: PruneReason.userRequest,
 );
-// Flow: PRUNE_REQUEST → peer sends PRUNE_ACK → payload nullified on both sides
+// No store mutation, peer ACK or bilateral execution occurs in this call.
 
-// GDPR Article 17 — unilateral prune (no peer ACK needed)
+// Legacy reason label recorded in the request, not an execution mode
 await ledger.requestPrune(
   targetEventId: targetEvent.eventId,
   reason: PruneReason.gdprArticle17,
 );
-// Payload is immediately nullified locally. The hash chain remains intact.
+// This only constructs a request event; the payload in storage is unchanged.
 ```
 
 **Note:**
-- Il pruning annulla il campo `payload` ma preserva l'hash dell'evento, mantenendo l'integrità della catena.
-- Il pruning bilaterale richiede sia l'evento `PRUNE_REQUEST` che `PRUNE_ACK` prima dell'esecuzione.
-- Il pruning unilaterale (GDPR Art. 17) viene eseguito immediatamente senza conferma del peer.
+- `SovereignLedger.requestPrune` costruisce e restituisce un evento di richiesta per qualsiasi motivo; non aggiunge, consegna o esegue quell'evento e non modifica i payload conservati.
+- I metodi espliciti separati `PruneProtocol.executeBilateralPrune` e `executeUnilateralPrune` effettuano la rimozione logica locale del payload tramite `EventDao`, conservando il campo hash, non la verificabilità completa della catena.
+- `gdprArticle17` è soltanto un'etichetta del motivo della richiesta, non un selettore di esecuzione unilaterale né prova di conformità legale o cancellazione delle altre copie.
 
-### 3.6 Policy di Retention Automatica
+### 3.6 Idoneità alla Retention su Richiesta
 
-**Scenario:** Identificare automaticamente gli eventi che superano un periodo di retention temporale.
+**Scenario:** Identificare gli eventi scaduti su richiesta esplicita. Il ciclo sotto costruisce soltanto eventi di richiesta; non li aggiunge, consegna o esegue e non rimuove i payload conservati.
 
 ```dart
 final ledger = SovereignLedger(
@@ -308,7 +312,7 @@ for (final event in expired) {
 
 ### 3.7 Re-Keying (Cambio Dispositivo)
 
-**Scenario:** Un utente cambia telefono e deve migrare la propria identità.
+**Scenario:** Illustrazione storica della costruzione locale di un evento re-key. La facciata non consegna automaticamente l'evento, non migra lo storico e non aggiorna un peer remoto.
 
 **Prerequisiti:** Accesso al vecchio dispositivo (o share di backup Shamir).
 
@@ -319,20 +323,20 @@ await ledgerOld.blessNewDevice(newPublicKey: newDevicePublicKey);
 
 // === New device ===
 final status = await ledgerNew.checkMigrationStatus();
-// MigrationState: idle → newKeyGenerated → blessingCreated → blessingSent
-//                → waitingPeerAck → syncingHistory → completed
+// Historical call shape above is not executable: current API requires a key.
+// The helper does not traverse sent/remote-ACK/history-sync states.
 
 // === Peer device ===
-// Automatically processes REKEY event:
-// - Verifies old key signature on the blessing
-// - Extracts new public key from the event payload
-// - Updates the trust store to recognize the new key
+// Historical intended peer workflow, not implemented by this facade:
+// - No automatic remote REKEY admission or signature processing
+// - No automatic remote public-key replacement
+// - No automatic remote trust-store update
 ```
 
 **Note:**
 - L'evento REKEY è firmato dalla vecchia chiave privata e contiene la nuova chiave pubblica nel suo payload.
 - Il peer deve verificare la firma del blessing prima di accettare la nuova chiave.
-- Stati: `idle → newKeyGenerated → blessingCreated → blessingSent → waitingPeerAck → syncingHistory → completed`.
+- L'helper imposta `newKeyGenerated`, `blessingCreated`, `completed` o `failed`; le etichette enum `blessingSent`, `waitingPeerAck` e `syncingHistory` non sono una sequenza implementata tra dispositivo e peer.
 
 ### 3.8 Backup e Ripristino dell'Identità (Shamir)
 
@@ -364,28 +368,28 @@ await restoredLedger.restoreIdentity(
 - La suddivisione Shamir utilizza l'aritmetica GF(256) (Campo di Galois).
 - Le share sono serializzate come stringhe Base64 con metadati dell'indice incorporati.
 - La soglia è il numero minimo di share necessarie per la ricostruzione.
-- Dopo il ripristino, il `ShamirBackupService` verifica la chiave ricostruita riderivando la chiave pubblica e controllando la corrispondenza.
+- `ShamirBackupService.verifyShares` ricostruisce un seed, deriva una coppia di chiavi e ne controlla la forma; non confronta il risultato con un'identità attesa.
 
 ### 3.9 Profili di Privacy per le Notifiche Push
 
-**Scenario:** Configurare il comportamento delle notifiche push per bilanciare tra durata della batteria e privacy dei metadati.
+**Scenario:** Configurare l'elaborazione locale dei payload push forniti, senza qualificare consumo della batteria o riservatezza dei metadati.
 
 ```dart
 // Set privacy profile
 await ledger.setPrivacyProfile(PrivacyProfile.private);
 
 // Three profiles available:
-// - balanced:  Real pushes only. Zero extra battery. Push provider sees timing.
-// - private:   Poisson-distributed dummy pushes (~4-6/day). App wakes but
-//              does zero network I/O for dummies.
-// - paranoid:  Dummy pushes with real relay connections. Traffic patterns
-//              fully masked. Higher battery cost.
+// - balanced:  Dummy payloads are ignored; no battery or metadata qualification.
+// - private:   The client discards dummy payloads locally.
+//              No traffic-pattern or metadata-privacy guarantee.
+// - paranoid:  Dummy payloads invoke the relay-connection callback.
+//              No traffic-pattern masking or battery qualification.
 
-// The push handler automatically routes:
-// - Real push   → wake up, download events, process outbox
+// When explicitly called with push data, the handler invokes injected callbacks:
+// - Real push   → wake-up callback; delivery/sync depends on external wiring
 // - Dummy push  → (balanced) ignore
 //                  (private) wake and drop silently
-//                  (paranoid) wake and connect to relay
+//                  (paranoid) invoke relay callback, not a confirmed connection
 ```
 
 **Note:**
@@ -393,23 +397,23 @@ await ledger.setPrivacyProfile(PrivacyProfile.private);
 - La classe `DummyDetector` ispeziona questo campo.
 - Le modifiche al profilo hanno effetto alla successiva registrazione al push bridge.
 
-### 3.10 Sincronizzazione Offline e Merge
+### 3.10 Helper di Riferimento per Fork/Merge Locale
 
-**Scenario:** Entrambi i peer creano eventi mentre sono offline. Quando si riconnettono, il fork deve essere risolto in modo deterministico.
+**Scenario:** Osservare gli helper di riferimento per fork/merge e la validazione locale della catena. `SovereignLedger` non orchestra questi helper in una sincronizzazione automatica alla riconnessione o nella convergenza dei peer.
 
 ```dart
 // Both peers work offline...
 // Peer A creates events: E1a, E2a (VC: {a:3, b:1}, {a:4, b:1})
 // Peer B creates events: E1b, E2b (VC: {a:2, b:2}, {a:2, b:3})
 
-// When they reconnect, the ledger engine detects the fork:
+// Reference helper operations, not an automatic reconnect workflow:
 // - ForkDetector finds events sharing the same previousHash
 // - DeterministicMerge orders concurrent events:
 //   1. Sort by vector clock total (ascending)
 //   2. Tiebreak by sender pubkey (lexicographic)
-// - A MERGE event is appended to linearize the chain
+// - A MERGE event can be constructed separately; no automatic append or sync
 
-// This happens automatically during sync. To manually validate:
+// Only local chain validation is executed by the following unchanged snippet:
 final error = await ledger.validateChain();
 if (error != null) {
   print('Chain error: ${error.errorType} at ${error.eventId}');
@@ -419,8 +423,8 @@ if (error != null) {
 ```
 
 **Note:**
-- Entrambi i peer applicano la stessa regola di ordinamento deterministico, garantendo la convergenza senza comunicazione aggiuntiva.
-- Il payload dell'evento MERGE contiene gli hash di entrambi i tip dei rami e l'antenato comune.
+- L'helper ordina deterministicamente lo stesso insieme di eventi fornito; ciò non attesta sincronizzazione remota, consegna o convergenza di dispositivi reali.
+- La struttura di riferimento dell'evento MERGE descrive tip dei rami e antenato; la facciata non lo costruisce, aggiunge o consegna automaticamente alla riconnessione.
 
 ### 3.11 Validazione della Catena
 
@@ -519,7 +523,7 @@ Future<QrPairingData> generatePairingQr()
 
 ##### `processPairingQr(String qrPayload)`
 
-> Elabora un payload QR scansionato, valida il formato e il nonce anti-replay.
+> Elabora un payload QR scansionato tramite l'helper storico di formato e nonce recenti; non è una garanzia qualificata di pairing autenticato.
 
 ```dart
 Future<PairingResult> processPairingQr(String qrPayload)
@@ -533,17 +537,17 @@ Future<PairingResult> processPairingQr(String qrPayload)
 
 ##### `startRemotePairing({String? existingMnemonic})`
 
-> Avvia il pairing remoto. Se non viene fornita una mnemonica, ne genera una (ruolo iniziatore). Se viene fornita una mnemonica, si unisce come risponditore.
+> La firma storica sotto non è l'API Dart corrente eseguibile della facciata. La chiamata corrente genera soltanto una mnemonica locale; non accetta una mnemonica da risponditore e non scambia messaggi SPAKE2. Il chiamante orchestra separatamente servizio, trasporto e assegnazione della chiave peer.
 
 ```dart
 Future<String> startRemotePairing({String? existingMnemonic})
 ```
 
-**Ritorna:** La mnemonica BIP-39 (nuova o esistente).
+**Ritorna:** Una nuova mnemonica locale nella facciata Dart corrente; la firma storica conservata non è eseguibile come mostrato.
 
 ##### `getDoubleCheckCode()`
 
-> Restituisce il codice di verifica Double Check a 6 cifre dopo il completamento di SPAKE2.
+> Legge un helper locale di codice visualizzato dopo lo scambio del servizio orchestrato separatamente; `startRemotePairing` da solo non attesta quello scambio o autenticazione completa del peer.
 
 ```dart
 Future<String> getDoubleCheckCode()
@@ -553,7 +557,7 @@ Future<String> getDoubleCheckCode()
 
 ##### `confirmPairing({String? peerAlias})`
 
-> Conferma il pairing dopo la scansione QR o la verifica Double Check.
+> La firma storica sotto non è la forma eseguibile corrente della chiamata Dart: il metodo corrente richiede anche una decisione esplicita `codeMatches`. La conferma è stato locale, non una garanzia qualificata di autenticazione completa del peer.
 
 ```dart
 Future<void> confirmPairing({String? peerAlias})
@@ -642,7 +646,7 @@ Future<void> setPrivacyProfile(PrivacyProfile profile)
 
 ##### `requestPrune({required String targetEventId, required PruneReason reason})`
 
-> Richiede il pruning di uno specifico evento. Bilaterale per `userRequest`/`retentionExpired`, unilaterale per `gdprArticle17`.
+> Costruisce un evento di richiesta con l'etichetta motivo fornita. Questa chiamata della facciata non effettua append, consegna al peer, conferma o rimozione del payload conservato, anche per `gdprArticle17`.
 
 ```dart
 Future<void> requestPrune({
@@ -653,7 +657,7 @@ Future<void> requestPrune({
 
 ##### `setRetentionPolicy({required Duration period, required List<EventType> types})`
 
-> Configura la policy di retention automatica.
+> Memorizza una policy usata da `getExpiredEvents()` per identificare gli eventi scaduti. Non rimuove automaticamente i payload.
 
 ```dart
 Future<void> setRetentionPolicy({
@@ -701,7 +705,7 @@ Future<void> blessNewDevice({required StyxPublicKey newPublicKey})
 
 ##### `checkMigrationStatus()`
 
-> Restituisce lo stato corrente di qualsiasi migrazione dispositivo in corso.
+> La firma seguente è storica. Il metodo Dart corrente richiede un argomento `StyxPublicKey` e restituisce `Future<bool>` interrogando solo il trust store locale, non uno stato `MigrationState` o una conferma remota.
 
 ```dart
 Future<MigrationState> checkMigrationStatus()
@@ -761,7 +765,7 @@ LedgerConfig({
 | emailConfig | `EmailConfig?` | No | `null` | Configurazione trasporto email di fallback |
 | pushBridgeUrl | `String?` | No | `null` | URL del server push bridge |
 | privacyProfile | `PrivacyProfile` | No | `balanced` | Profilo di privacy per le notifiche push |
-| retentionPeriod | `Duration?` | No | `null` | Periodo di retention per l'auto-pruning |
+| retentionPeriod | `Duration?` | No | `null` | Periodo per identificare gli eventi scaduti, non pruning automatico |
 | retentionTypes | `List<EventType>` | No | `[]` | Tipi di evento soggetti a retention |
 | enableTor | `bool` | No | `false` | Non supportato: `true` rifiuta l’inizializzazione con `UnsupportedError`; l’instradamento SOCKS5 non è implementato |
 | torTimeout | `Duration` | No | 120s | Timeout di bootstrap Tor |
@@ -816,7 +820,7 @@ enum StyxState {
 | `uninitialized` | Libreria non ancora inizializzata |
 | `initializing` | Inizializzazione in corso |
 | `unpaired` | Identità pronta, nessun peer accoppiato |
-| `ready` | Pienamente operativo, peer accoppiato |
+| `ready` | Stato locale della facciata; non prova di autenticazione completa del peer, disponibilità del trasporto o sincronizzazione |
 | `degraded` | Operativo con trasporto ridotto (ad es. relay non raggiungibile) |
 | `pairing` | Protocollo di pairing in corso |
 | `migrating` | Migrazione dispositivo in corso |
@@ -896,7 +900,7 @@ QrPairingData({
 | Parametro | Tipo | Obbligatorio | Descrizione |
 |-----------|------|--------------|-------------|
 | publicKey | `StyxPublicKey` | Sì | Chiave pubblica locale Ed25519 |
-| nonce | `Uint8List` | Sì | Nonce anti-replay di 16 byte |
+| nonce | `Uint8List` | Sì | Campo nonce casuale di 16 byte; non è una garanzia completa di protezione dai replay |
 | relayHints | `List<String>?` | No | URL dei relay Nostr suggeriti |
 
 #### Costruttori Factory
@@ -925,7 +929,7 @@ String toQrPayload()
 
 ### `QrPairingService`
 
-> Gestisce il protocollo di pairing basato su QR con protezione anti-replay tramite nonce.
+> Helper storico per lo scambio di chiavi pubbliche/nonce QR, non un protocollo completo qualificato di autenticazione del peer.
 
 #### Costruttore
 
@@ -956,7 +960,7 @@ QrPairingData generateQrData(
 
 ##### `processScannedQr(String qrPayload, StyxPublicKey localPublicKey)`
 
-> Valida un payload QR scansionato. Controlla il formato, previene l'auto-pairing e verifica il nonce anti-replay.
+> Esegue il parsing di un payload QR scansionato e consulta la cache di nonce recenti dell'helper. La descrizione non attesta una garanzia completa qualificata di autenticazione o protezione dai replay.
 
 ```dart
 PairingResult processScannedQr(
@@ -1047,7 +1051,7 @@ String normalize(String input)
 
 ### `RemotePairingService`
 
-> Gestisce il flusso completo di pairing remoto: mnemonica → SPAKE2 → Double Check → trust store.
+> Helper locali di riferimento per mnemonica, SPAKE2 e codice visualizzato. Il chiamante orchestra trasporto dei messaggi del servizio e scambio delle chiavi peer; il completamento non attesta un flusso qualificato di autenticazione completa.
 
 #### Costruttore
 
@@ -1075,7 +1079,7 @@ RemotePairingService({
 |------|------|-------------|
 | state | `RemotePairingState` | Stato corrente del pairing |
 | stateStream | `Stream<RemotePairingState>` | Cambiamenti di stato reattivi |
-| peerPublicKey | `StyxPublicKey?` | Chiave pubblica del peer (disponibile dopo SPAKE2) |
+| peerPublicKey | `StyxPublicKey?` | Chiave peer assegnata dal chiamante; non popolata automaticamente dallo scambio di messaggi del servizio |
 
 #### Metodi
 
@@ -1358,7 +1362,7 @@ Future<ReKeyResult> processReKeyEvent(LedgerEvent rekeyEvent)
 
 ##### `isReKeyAcknowledged(StyxPublicKey newKey)`
 
-> Verifica se il peer ha accettato la nuova chiave.
+> Interroga il trust store locale per la chiave fornita; non è una conferma del peer remoto.
 
 ```dart
 Future<bool> isReKeyAcknowledged(StyxPublicKey newKey)
@@ -1391,7 +1395,7 @@ enum ReKeyState { idle, blessingCreated, blessingSent, peerUpdated, completed }
 
 ### `KeyMigrationService`
 
-> Orchestratore del flusso completo di migrazione dispositivo tra vecchio dispositivo, nuovo dispositivo e peer.
+> Helper locali di riferimento per stato ed evento di blessing, non orchestrazione della migrazione del dispositivo. Il chiamante gestisce la consegna; non sono forniti conferma remota o sincronizzazione dello storico.
 
 #### Costruttore
 
@@ -1430,7 +1434,7 @@ Future<LedgerEvent> blessNewDevice()
 
 ##### `checkPeerAcknowledgment(StyxPublicKey newPublicKey)`
 
-> Passo 3: Verifica se il peer ha confermato il re-key.
+> Interroga il trust store locale per la chiave fornita; non è una conferma del peer remoto.
 
 ```dart
 Future<bool> checkPeerAcknowledgment(StyxPublicKey newPublicKey)
@@ -2074,7 +2078,7 @@ class InvalidShareException implements Exception {
 
 ### `SecureKeyStore`
 
-> Interfaccia astratta per l'archiviazione sicura delle chiavi (supportata da enclave hardware in produzione).
+> Interfaccia astratta per le chiavi. Questo pacchetto fornisce `InMemoryKeyStore`; il nome dell'interfaccia non qualifica enclave hardware o custodia in produzione.
 
 ```dart
 abstract class SecureKeyStore {
@@ -2591,7 +2595,7 @@ int compareTo(HybridLogicalClock other)
 
 ### `PruneProtocol`
 
-> Protocollo di pruning bilaterale per la conformità GDPR.
+> Protocollo di riferimento per la rimozione logica bilaterale del payload. Gli hash conservati non attestano conformità legale, verificabilità completa né cancellazione delle altre copie.
 
 #### Costruttore
 
@@ -2646,7 +2650,7 @@ Future<void> executeBilateralPrune({
 
 ##### `executeUnilateralPrune({required String targetEventId, required EventDao eventDao})`
 
-> Annulla immediatamente il payload (GDPR Art. 17, nessun ACK necessario).
+> Annulla immediatamente il payload senza ACK del peer. La rimozione logica non attesta conformità GDPR né cancellazione delle altre copie.
 
 ```dart
 Future<void> executeUnilateralPrune({
@@ -2812,7 +2816,7 @@ Fork? detectForkOnReceive({
 
 ### `DeterministicMerge`
 
-> Esegue il merge deterministico dei rami biforcati. Entrambi i peer applicano la stessa regola di ordinamento, garantendo la convergenza.
+> Ordina deterministicamente lo stesso insieme di eventi fornito. Questo helper di riferimento non attesta sincronizzazione di rete o convergenza di dispositivi peer reali.
 
 #### Metodi
 
@@ -3268,7 +3272,7 @@ Future<void> dispose()
 
 ### `TorManager`
 
-> Gestisce il ciclo di vita del proxy SOCKS5 Tor.
+> Interfaccia di riferimento per il ciclo di vita del proxy. La sua porta non è usata da un trasporto SDK operativo; l'instradamento Tor/SOCKS5 resta indisponibile.
 
 #### Costruttore
 
@@ -3610,9 +3614,9 @@ enum PrivacyProfile { balanced, private, paranoid }
 
 | Valore | Descrizione | Batteria | Privacy |
 |--------|-------------|----------|---------|
-| `balanced` | Solo push reali | Zero extra | Bassa (timing visibile al provider) |
-| `private` | Dummy con distribuzione di Poisson (~4-6/giorno), nessuna rete al risveglio per i dummy | Minima | Media (pattern temporali mascherati) |
-| `paranoid` | Dummy con connessioni reali ai relay | Misurabile | Alta (pattern di traffico completamente mascherati) |
+| `balanced` | Payload dummy ignorati localmente | Non qualificata | Nessuna garanzia sui metadati; timing visibile al provider |
+| `private` | Il client scarta localmente i payload dummy | Non qualificata | Nessuna garanzia di occultamento dei pattern o riservatezza dei metadati |
+| `paranoid` | Il client invoca il callback di connessione relay per i payload dummy | Non qualificata | Nessuna garanzia di occultamento dei pattern o riservatezza dei metadati |
 
 #### Metodi Statici
 
@@ -3727,13 +3731,13 @@ PushHandler({
 | profile | `PrivacyProfile` | Profilo attivo |
 | realCount | `int` | Risvegli reali elaborati |
 | dummyCount | `int` | Notifiche dummy rilevate |
-| connectCount | `int` | Connessioni totali ai relay (reali + dummy paranoid) |
+| connectCount | `int` | Tentativi di invocazione della callback relay (reali + dummy paranoid), non connessioni confermate |
 
 #### Metodi
 
 ##### `handleMessage(Map<String, dynamic> data)`
 
-> Instrada una notifica push in base al profilo. Balanced: ignora i dummy. Private: scarta i dummy silenziosamente. Paranoid: si connette al relay anche per i dummy.
+> Elabora i dati push forniti in base al profilo. Balanced e Private scartano i dummy; Paranoid invoca anche per i dummy una callback relay iniettata. Invocazione e contatori non attestano connessione relay riuscita o riservatezza dei metadati.
 
 ```dart
 Future<void> handleMessage(Map<String, dynamic> data)
@@ -3854,7 +3858,7 @@ typedef TokenRefreshCallback = Future<void> Function(String newToken);
 
 ## 9. Riferimento API — push_bridge_server (REST)
 
-Il **Push Bridge Server** è l'unico componente HTTP nell'architettura Styx. È un microservizio Go stateless che si colloca nel **Reliability Layer** — si iscrive ai relay Nostr per gli eventi corrispondenti alle chiavi pubbliche registrate e invia notifiche push data-only tramite FCM/APNs per risvegliare l'applicazione client.
+Il **Push Bridge Server** è uno scaffold HTTP Go storico con registrazioni mutabili nella memoria di processo. Il `main.go` fornito non collega un client relay operativo e usa `LogSender`, non un sender FCM/APNs. Le interfacce descrivono sottoscrizioni relay e notifiche di risveglio, non un servizio distribuito funzionante. Il companion Node/Web Push separato in `push_bridge/` persiste un registro JSON e mantiene il coalescing in memoria; nessuno dei due componenti è stateless.
 
 ### Panoramica
 
@@ -3879,7 +3883,7 @@ Il **Push Bridge Server** è l'unico componente HTTP nell'architettura Styx. È 
 
 #### `POST /register`
 
-Registra (o aggiorna) un dispositivo per le notifiche push. Idempotente — se esiste già una registrazione con lo stesso `fcm_token`, viene sovrascritta (upsert). Dopo la registrazione, il server si iscrive al `nostr_pubkey` del dispositivo sul pool di relay Nostr.
+Registra (o aggiorna) un dispositivo nella memoria di processo. Idempotente — se esiste già una registrazione con lo stesso `fcm_token`, viene sovrascritta (upsert). Lo scaffold chiama l'interfaccia del subscriber, ma il wiring fornito con relay nil non stabilisce una sottoscrizione relay Nostr o la consegna di notifiche.
 
 **Corpo della richiesta** (`Content-Type: application/json`):
 
@@ -3890,13 +3894,13 @@ Registra (o aggiorna) un dispositivo per le notifiche push. Idempotente — se e
 | `platform` | `string` | No | `"android"` | `"android"` o `"ios"` |
 | `privacy_profile` | `string` | No | `"balanced"` | `"balanced"`, `"private"` o `"paranoid"` |
 
-**Profili di privacy e comportamento dei push dummy:**
+**Parametri di riferimento dei profili dello scaffold (non comportamento di push consegnate):**
 
-| Profilo | Lambda Poisson | Frequenza approx. | Comportamento |
-|---------|----------------|-------------------|---------------|
-| `balanced` | 0 | Nessun dummy | Solo push reali |
-| `private` | 1/150 (~0.0067) | ~4–6 al giorno | Push dummy con distribuzione di Poisson; nessuna attività di rete al risveglio dummy |
-| `paranoid` | 1/30 (~0.033) | ~48 al giorno | Push dummy con distribuzione di Poisson; connessioni reali ai relay al risveglio dummy |
+| Profilo | Lambda Poisson | Wiring fornito |
+|---------|----------------|----------------|
+| `balanced` | 0 | Nessuna invocazione dello scheduler per i dummy; nessuna consegna FCM/APNs |
+| `private` | 1/150 (~0.0067) | Lo scheduler può invocare il sender solo di logging; nessuna garanzia di riservatezza dei metadati |
+| `paranoid` | 1/30 (~0.033) | Lo scheduler può invocare il sender solo di logging; nessuna garanzia di riservatezza dei metadati |
 
 **Risposta `200 OK`** (`Content-Type: application/json`):
 
@@ -4024,7 +4028,7 @@ Restituita con HTTP `400`. Il corpo è in formato JSON ma il `Content-Type` è `
 
 ### Payload delle Notifiche Push
 
-Il server invia notifiche push **data-only** (nessun avviso visibile). Lo schema del payload è rigorosamente validato — sono ammesse solo le chiavi elencate di seguito.
+`BuildWakeUpPayload` è un helper separato per la struttura **data-only** sotto. Lo scheduler fornito non lo chiama: invoca direttamente `SendWakeUp(reg)`. `LogSender` registra informazioni relative alla registrazione, non questo payload, e non costruisce o consegna notifiche FCM/APNs.
 
 #### PushPayload
 
@@ -4046,17 +4050,17 @@ Il server invia notifiche push **data-only** (nessun avviso visibile). Lo schema
 {"styx": "wake", "ts": "1711036800", "d": "1"}
 ```
 
-**Validazione del payload:** La funzione `ValidatePayload` rifiuta qualsiasi payload contenente chiavi diverse da `styx`, `ts` e `d`. Questo garantisce che nessun dato sensibile venga mai trasmesso tramite notifiche push.
+**Validazione del payload:** `ValidatePayload` limita i nomi dei campi a `styx`, `ts` e `d`. Questa restrizione sui nomi non attesta riservatezza del contenuto, anonimato o protezione dei metadati di registrazione, instradamento e temporizzazione.
 
 ### Servizi in Background
 
 #### NostrSubscriber
 
-Eseguito come goroutine in background. Si iscrive ai relay Nostr e ascolta gli eventi in cui il tag `p` corrisponde a una chiave pubblica registrata. Quando viene ricevuto un evento corrispondente, invia una notifica push di risveglio a tutti i dispositivi registrati per quella chiave pubblica.
+L'interfaccia del subscriber descrive l'ascolto dei relay e l'invocazione del dispatcher per chiavi pubbliche corrispondenti. Con il client relay nil fornito da `main.go`, non stabilisce sottoscrizioni relay operative né la consegna di notifiche di risveglio.
 
 #### DummyScheduler
 
-Eseguito come goroutine in background con un **ticker di 1 secondo**. Ad ogni tick, itera su tutte le registrazioni e, per ogni registrazione con un lambda del profilo di privacy diverso da zero, genera un ritardo casuale con distribuzione di Poisson. Se il ritardo è inferiore a 1 secondo, viene inviata una notifica push dummy.
+Lo scaffold dello scheduler usa un **ticker di 1 secondo** e campiona ritardi in base al lambda del profilo di privacy di ogni registrazione. I tick idonei invocano `SendWakeUp(reg)` senza costruire un payload dummy. Il `LogSender` fornito registra soltanto informazioni relative alla registrazione; non costruisce o consegna notifiche. I parametri di campionamento sotto non qualificano notifiche consegnate o riservatezza dei metadati.
 
 | Profilo | Lambda | Intervallo Medio |
 |---------|--------|-----------------|
@@ -4075,23 +4079,23 @@ Eseguito come goroutine in background con un **ticker di 1 secondo**. Ad ogni ti
 | **BIP-39** | Bitcoin Improvement Proposal 39 — codice mnemonico per la generazione deterministica di chiavi |
 | **Blessing** | Un evento REKEY in cui la vecchia chiave approva una nuova chiave per la migrazione del dispositivo |
 | **Chain hash** | `SHA-256(previousHash \|\| eventType \|\| payload \|\| hlcBytes)` |
-| **Double Check** | Codice di verifica a 6 cifre derivato dalla chiave di sessione SPAKE2, confrontato verbalmente |
+| **Double Check** | Helper per codice visualizzato a 6 cifre derivato dalla chiave di sessione SPAKE2 per confronto verbale; la corrispondenza dei codici non attesta da sola autenticazione completa del peer |
 | **Ed25519** | Algoritmo di firma digitale a curva ellittica utilizzato per tutte le firme Styx |
 | **Fork** | Quando due peer creano eventi concorrenti dallo stesso antenato |
 | **GF(256)** | Campo di Galois utilizzato nell'aritmetica dello schema di condivisione del segreto di Shamir |
 | **Genesis** | Il primo evento in una catena (`previousHash` nullo, tipo `config`) |
 | **HLC** | Hybrid Logical Clock — combina tempo wall-clock con contatore logico |
 | **Evento MERGE** | Evento che linearizza un fork, facendo riferimento a entrambi i tip dei rami |
-| **Nonce** | Valore casuale di 16 byte nel pairing QR per la protezione anti-replay |
+| **Nonce** | Campo casuale di 16 byte nell'helper QR storico; nessuna garanzia completa di protezione dai replay |
 | **NIP-44** | Protocollo Nostr per i messaggi diretti crittografati |
 | **Node ID** | Primi 8 caratteri esadecimali della chiave pubblica di un peer |
 | **Nostr** | Protocollo di trasporto primario che utilizza connessioni WebSocket ai relay |
 | **Ruolo del peer** | `'A'` o `'B'`, assegnato tramite ordinamento lessicografico delle chiavi pubbliche al pairing |
-| **Pruning** | Annullamento del payload dell'evento preservando l'integrità della catena di hash |
-| **Push Bridge** | Microservizio Go stateless che si iscrive ai relay Nostr e invia notifiche push FCM/APNs |
-| **Policy di retention** | Regola temporale per il pruning automatico di specifici tipi di evento |
+| **Pruning** | Rimozione logica del payload con hash conservati, non verificabilità completa, conformità legale o cancellazione delle altre copie |
+| **Push Bridge** | Scaffold Go storico con registrazioni in memoria e wiring fornito solo di logging; distinto dal companion Node/Web Push con stato |
+| **Policy di retention** | Regola temporale per identificare gli eventi scaduti dei tipi selezionati, senza rimozione automatica dei payload |
 | **SPAKE2** | Scambio di chiavi autenticato tramite password su P-256, usato nel pairing remoto |
 | **Shamir SSS** | Schema di condivisione del segreto di Shamir — suddivide un segreto in N share, qualsiasi K lo ricostruisce |
-| **SOCKS5** | Protocollo proxy utilizzato da Tor per l'instradamento del trasporto |
+| **SOCKS5** | Protocollo proxy; l'instradamento Tor/SOCKS5 è indisponibile nell'SDK corrente |
 | **Vector clock** | Contatore a 2 elementi `(a, b)` che traccia l'ordinamento causale tra i peer |
 | **X25519** | Curva ellittica Diffie-Hellman utilizzata per lo scambio di chiavi e la crittografia dei messaggi |

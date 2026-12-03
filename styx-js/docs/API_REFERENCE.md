@@ -38,7 +38,9 @@ transport components. Ledger events are signed with Ed25519, hash-chained with S
 not admit remote ledger events; a shared peer ledger is therefore not operational in current
 builds.
 
-Styx.js is a faithful port of the Dart/Flutter Styx library, designed to run in modern browsers (Chrome, Firefox, Safari, Edge). It uses the `@noble` family of cryptographic libraries and supports two transport backends: **Nostr relays** (WebSocket-based) and **WebRTC DataChannels** (direct peer-to-peer).
+Styx.js contains JavaScript reference components corresponding to parts of the Dart/Flutter library; it is not a fully cryptographically interoperable port. Chromium and Firefox are browser qualification targets, not a general support guarantee; Safari/WebKit is not claimed as supported. It uses the `@noble` cryptographic libraries with **Nostr relays** (WebSocket-based) and **WebRTC DataChannels** as transport components.
+
+The legacy pairing helpers below are experimental references, distinct from the MLS chat invitation flow. Nonce fields, matching display codes, hashes and signatures are not a qualified complete peer-authentication or application-integrity system.
 
 ### Layered Architecture
 
@@ -60,7 +62,7 @@ Styx.js is a faithful port of the Dart/Flutter Styx library, designed to run in 
 
 | Property | Nostr Transport | WebRTC Transport |
 |----------|-----------------|------------------|
-| Relay/Server sees metadata | Encrypted pubkeys in tags | No server after ICE |
+| Relay/Server sees metadata | Public transport keys, routing tags, timing and sizes | Signaling/STUN/TURN metadata depends on the selected path |
 | Relay/Server sees payload | No (ChaCha20-Poly1305) | No (direct P2P) |
 | IP visible to relay | Yes | No (after connection) |
 | Requires signaling | No | Yes (via WebSocket) |
@@ -70,7 +72,7 @@ Styx.js is a faithful port of the Dart/Flutter Styx library, designed to run in 
 ### Typical Flow
 
 1. **Generate identity** -- Ed25519 keypair via `IdentityManager`.
-2. **Pair** -- Exchange public keys via QR code (local) or BIP-39 mnemonic (remote).
+2. **Pairing references** -- QR and mnemonic helpers; the caller explicitly orchestrates remote service messages, transport and peer-key assignment, not a mnemonic-only key exchange.
 3. **Create local events** -- Append signed events locally and enqueue them for transport.
 4. **Remote admission is disabled** -- Updated v1 peers reject recognized inbound ledger events;
    fork/merge modules remain present but are not reachable from that contained facade path.
@@ -165,12 +167,12 @@ if (result.isValid) {
 
 **Notes:**
 - The QR payload is approximately 80-120 bytes (JSON with hex public key + Base64 nonce + relay hints).
-- Nonces expire after 5 minutes. A maximum of 100 recent nonces are tracked for anti-replay.
+- The legacy helper generates random nonces and maintains a recent-nonce cache; this is not a qualified complete replay-protection or peer-authentication guarantee.
 - After pairing, peer role assignment (`A` or `B`) is determined by lexicographic ordering of public keys.
 
 ### 3.2 Remote Pairing via Mnemonic
 
-**Scenario:** Two users are not physically co-located. They share a BIP-39 mnemonic out-of-band (e.g., by phone) and complete SPAKE2 key exchange with Double Check verification.
+**Scenario:** Historical local mnemonic helpers, distinct from MLS chat invitations. The facade does not perform SPAKE2 message exchange: the application must separately orchestrate `RemotePairingService` messages over its own channel and exchange peer keys. Matching display codes or a local `ready` state do not establish complete peer authentication or operational connectivity.
 
 ```js
 // === Device A (initiator) ===
@@ -181,8 +183,8 @@ const mnemonic = await ledgerA.startRemotePairing();
 // === Device B (responder) ===
 await ledgerB.startRemotePairing(mnemonic);
 
-// Both devices derive SPAKE2 session from the mnemonic.
-// After SPAKE2 completes, both get a 6-digit Double Check code.
+// The JS facade only generates or echoes a local string, without validating it.
+// Separate application-managed service exchange is needed before a display code.
 
 // === Both devices ===
 const code = await ledger.getDoubleCheckCode();
@@ -246,7 +248,7 @@ ledger.eventStream.onEventsByType(EventType.TRANSACTION, (event) => {
 
 ### 3.4 SOS Handling
 
-**Scenario:** A user sends an emergency signal to their peer.
+**Scenario:** Create a local legacy SOS event/outbox entry. This facade is not an emergency service: current v1 peers reject incoming SOS events before admission, without remote receipt or alert delivery.
 
 ```js
 import { EventType } from 'styx-js';
@@ -254,7 +256,7 @@ import { EventType } from 'styx-js';
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-// Send SOS
+// Create the local SOS event/outbox entry; no v1 peer receipt
 await ledger.sendSOS({
   payload: encoder.encode(JSON.stringify({
     type: 'emergency',
@@ -263,7 +265,7 @@ await ledger.sendSOS({
   })),
 });
 
-// Listen for SOS events
+// Local event subscription; incoming v1 peer events are not admitted
 ledger.eventStream.onEventsByType(EventType.SOS, (event) => {
   const data = JSON.parse(decoder.decode(event.payload));
   showEmergencyAlert(data);
@@ -312,7 +314,7 @@ compliance; a separately reviewed v2 design is required.
 
 ### 3.6 Retention Policies
 
-**Scenario:** Automatically identify events that exceed a time-based retention period.
+**Scenario:** Identify expired events on explicit request; no timer or automatic payload removal is provided, and v1 pruning remains disabled.
 
 ```js
 import { EventType, LedgerConfig } from 'styx-js';
@@ -342,7 +344,7 @@ reportExpiredEvents(expired);
 
 ### 3.7 Re-Keying (Device Change)
 
-**Scenario:** A user gets a new device and needs to migrate their identity.
+**Scenario:** Historical local re-key event/outbox construction, not an operational device migration or remote trust-store update. Current v1 peers reject incoming REKEY events before admission.
 
 ```js
 // === Old device ===
@@ -353,10 +355,9 @@ await ledgerOld.blessNewDevice({ newPublicKey: newDevicePubKey });
 // Creates a REKEY event signed by the old key, endorsing the new key.
 
 // === Peer device ===
-// Automatically processes REKEY event:
-// - Verifies old key signature on the blessing
-// - Extracts new public key from the event payload
-// - Updates the trust store to recognize the new key
+// Current v1 peers reject incoming REKEY events before admission.
+// No automatic remote signature processing, key replacement
+// or trust-store update is provided by this illustration.
 ```
 
 **Notes:**
@@ -396,7 +397,7 @@ await restoredLedger.restoreIdentity({
 - Shamir splitting uses GF(256) arithmetic (Galois Field).
 - Shares are serialized as `styx-share-v1:{index}:{base64_data}`.
 - The threshold is the minimum number of shares needed for reconstruction.
-- After restore, the `KeyBackup` service verifies the reconstructed key by re-deriving the public key and checking it matches.
+- `KeyBackup.verifyShares` reconstructs the secret bytes, derives a keypair and checks 32-byte public-key length; neither `restoreIdentity` nor `verifyShares` compares the result with an expected identity.
 
 ### 3.9 Chain Validation
 
@@ -434,9 +435,9 @@ const rangeEvents = await ledger.getHistoryRange({
 });
 ```
 
-### 3.10 E2E Encrypted Chat via Nostr
+### 3.10 Historical Ledger/Nostr Snippet (Not Operational in v1)
 
-**Scenario:** Two paired peers exchange encrypted messages via Nostr relays. Relays see only opaque ciphertext.
+**Scenario:** Historical illustration of the legacy `SovereignLedger` transport surfaces, not a working v1 conversation. Current inbound v1 ledger events are rejected before admission, so the receiving example below does not establish message reception. This is distinct from the `StyxChat` MLS chat invitation flow. Relays observe public routing, connection and timing metadata even where content is encrypted.
 
 ```js
 import {
@@ -471,15 +472,16 @@ await ledgerA.sendMessage({
   payload: encoder.encode('This is end-to-end encrypted!'),
 });
 
-// --- Peer B ---
-// Incoming messages are automatically decrypted and emitted
+// --- Historical Peer B subscription surface ---
+// Current v1 inbound ledger events are rejected before admission.
+// This unchanged callback is illustrative and does not receive peer events.
 const decoder = new TextDecoder();
 ledgerB.eventStream.onEventsByType(EventType.MESSAGE, (event) => {
   console.log('Received:', decoder.decode(event.payload));
-  // Output: "Received: This is end-to-end encrypted!"
+  // Historical intended output, not produced by current v1 peer admission.
 });
 
-// The relay only sees:
+// Illustrative envelope fields; relay metadata is not limited to this shape:
 // {
 //   kind: 30078,
 //   pubkey: "<derived secp256k1 pubkey>",
@@ -510,7 +512,7 @@ new SovereignLedger({ config, ledgerStore, peerStore, keyStore, outboxStore })
 | config | `LedgerConfig` | No | `new LedgerConfig()` | Ledger configuration (relays, privacy, retention) |
 | ledgerStore | `LedgerStore` | Yes | -- | Persistence layer for the event chain |
 | peerStore | `PeerStore` | Yes | -- | Persistence layer for peer trust data |
-| keyStore | `SecureKeyStore` | Yes | -- | Secure storage for private keys |
+| keyStore | `SecureKeyStore` | Yes | -- | Key-storage reference interface, not an at-rest confidentiality guarantee |
 | outboxStore | `OutboxStore` | Yes | -- | Persistence for the outbound message queue |
 
 #### Properties
@@ -571,7 +573,7 @@ await ledger.processPairingQr(qrPayload): Promise<object>
 
 ##### `startRemotePairing(existingMnemonic)`
 
-> Starts remote pairing. If no mnemonic is provided, generates one (initiator role). If a mnemonic is provided, joins as responder.
+> Generates a local mnemonic or returns the supplied string without validating it or starting a responder SPAKE2 exchange. The caller separately orchestrates service messages, transport and peer-key assignment.
 
 ```js
 await ledger.startRemotePairing(existingMnemonic?): Promise<string>
@@ -718,7 +720,7 @@ outbox or transport entry is produced, and no stored payload is replaced.
 
 ##### `setRetentionPolicy({ periodMs, types })`
 
-> Configures automatic retention policy.
+> Stores a policy used by `getExpiredEvents()` to identify expired events. No automatic payload removal occurs; JavaScript v1 pruning is disabled.
 
 ```js
 await ledger.setRetentionPolicy({ periodMs, types }): Promise<void>
@@ -853,7 +855,7 @@ import { StyxState } from 'styx-js';
 | `StyxState.UNINITIALIZED` | Not yet initialized |
 | `StyxState.INITIALIZING` | Initialization in progress |
 | `StyxState.UNPAIRED` | Initialized but no peer paired |
-| `StyxState.READY` | Paired and transport connected |
+| `StyxState.READY` | Local peer record and relay connection state; not proof of complete peer authentication or v1 ledger synchronization |
 | `StyxState.DEGRADED` | Paired but transport connection failed |
 | `StyxState.PAIRING` | Pairing in progress |
 | `StyxState.MIGRATING` | Device migration in progress |
@@ -1418,7 +1420,7 @@ keyDerivation.deriveDirectionalKeys(sharedSecret, localPubKey, remotePubKey): Di
 
 ### `StyxEncryptor`
 
-> Encrypts/decrypts messages using ChaCha20-Poly1305. Wire format: `nonce(12) || ciphertext || tag(16)`. Compatible with the Dart `cryptography` package.
+> Encrypts/decrypts messages using ChaCha20-Poly1305. Wire format: `nonce(12) || ciphertext || tag(16)`. Shared primitive names and field lengths do not establish cross-stack ciphertext interoperability with Dart.
 
 #### Constructor
 
@@ -1467,7 +1469,7 @@ encryptor.decrypt(data): Uint8Array
 
 ### `Spake2Session`
 
-> A SPAKE2 session on NIST P-256 that progresses through `init -> messageSent -> completed`. Compatible with the Dart implementation.
+> A reference SPAKE2 session on NIST P-256 that progresses through `init -> messageSent -> completed`; not a qualified complete authenticated-pairing or cross-stack protocol guarantee.
 
 #### Constructor
 
@@ -2120,7 +2122,7 @@ import { EventType } from 'styx-js';
 |-------|-------------|
 | `PruneReason.RETENTION_EXPIRED` | `'retentionExpired'` -- Event exceeded retention policy |
 | `PruneReason.USER_REQUEST` | `'userRequest'` -- User-initiated deletion |
-| `PruneReason.GDPR_ARTICLE_17` | `'gdprArticle17'` -- GDPR right to erasure (unilateral) |
+| `PruneReason.GDPR_ARTICLE_17` | `'gdprArticle17'` -- Legacy reason label, not legal compliance; v1 pruning is disabled |
 
 ---
 
@@ -2673,7 +2675,7 @@ new MergeResult(orderedEvents, mergeEventNeeded)
 
 ### `DeterministicMerge`
 
-> Deterministic merge of forked branches. Both peers apply the same ordering rule, guaranteeing convergence.
+> Deterministically orders the same supplied event set; this reference helper does not establish network synchronization or convergence of actual peer devices.
 
 #### Constructor
 
@@ -3067,7 +3069,7 @@ All methods are `async` and throw `Error('Not implemented')` by default.
 
 ### `SecureKeyStore` (abstract)
 
-> Abstract interface for secure key storage.
+> Abstract key-storage reference interface. Its name does not establish at-rest confidentiality or qualified custody.
 
 #### Methods
 
@@ -3140,7 +3142,7 @@ Implements all `OutboxStore` methods. On `markFailed`, applies exponential backo
 
 ### `MemoryKeyStore`
 
-> In-memory secure key store. Extends `SecureKeyStore`.
+> Reference key store backed by an in-memory `Map`. Extends `SecureKeyStore` without an at-rest protection guarantee.
 
 #### Constructor
 
@@ -3206,7 +3208,7 @@ Implements all `PeerStore` methods. Re-key history is stored inline within the p
 
 ### `IndexedDBKeyStore`
 
-> IndexedDB-backed secure key store. Extends `SecureKeyStore`.
+> IndexedDB-backed reference key store. Extends `SecureKeyStore`; that interface name is not an at-rest protection guarantee or an encrypted-vault integration.
 
 #### Constructor
 
@@ -3868,7 +3870,7 @@ new QrPairingData(publicKey, nonce, relayHints?)
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
 | publicKey | `StyxPublicKey` | Yes | -- | Local Ed25519 public key |
-| nonce | `Uint8Array` | Yes | -- | 16-byte anti-replay nonce |
+| nonce | `Uint8Array` | Yes | -- | 16-byte random nonce field; not a complete replay-protection guarantee |
 | relayHints | `string[]` | No | `[]` | Relay URL hints for the peer |
 
 #### Properties
@@ -3910,7 +3912,7 @@ QrPairingData.fromQrPayload(payload): QrPairingData
 
 ### `QrPairingService`
 
-> QR-based pairing protocol with nonce anti-replay.
+> Legacy QR public-key/nonce exchange helper, not a qualified complete peer-authentication protocol.
 
 #### Constructor
 
@@ -3985,7 +3987,7 @@ await qrService.completePairing(peerPublicKey, peerAlias): Promise<void>
 
 ### `RemotePairingService`
 
-> Remote pairing service: mnemonic -> SPAKE2 -> Double Check -> trust store.
+> Local mnemonic, SPAKE2 and display-code reference helpers. The caller orchestrates service-message transport and peer-key exchange; completion does not establish a qualified complete authentication flow.
 
 #### Constructor
 
@@ -4121,26 +4123,26 @@ remotePairing.dispose(): void
 
 ## 10. Dart <-> JS Interoperability
 
-Styx.js is designed to be wire-compatible with the Dart Styx library. Two peers can communicate across platforms (e.g., a Flutter mobile app paired with a browser-based web app) as long as the following parameters are aligned.
+Selected primitive and application-format vectors exist; they do not establish full ciphertext, pairing or cross-peer interoperability between current Dart and JavaScript builds. The matrix lists reference shapes and shared parameters only, not a qualified cross-platform conversation. Matching a cipher name, nonce length, display code or point format is insufficient.
 
 ### Compatibility Matrix
 
-| Area | Dart | JS | Compatible |
+| Area | Dart reference | JS reference | Comparison scope |
 |------|------|----|------------|
 | Ed25519 key format | 32-byte raw | 32-byte raw | Yes |
 | Ed25519 signatures | 64-byte raw | 64-byte raw | Yes |
 | SHA-256 hashing | `package:crypto` | `@noble/hashes` | Yes |
-| ChaCha20-Poly1305 nonce | 12 bytes | 12 bytes | Yes |
-| ChaCha20-Poly1305 wire format | `nonce(12) \|\| ciphertext \|\| tag(16)` | `nonce(12) \|\| ciphertext \|\| tag(16)` | Yes |
-| HKDF info strings | `styx-send-`, `styx-recv-` | `styx-send-`, `styx-recv-` | Yes |
-| Directional key derivation | Lexicographic pubkey comparison | Lexicographic pubkey comparison | Yes |
-| SPAKE2 curve | P-256 | P-256 | Yes |
-| SPAKE2 point format | Uncompressed (65 bytes) | Uncompressed (65 bytes) | Yes |
-| SPAKE2 M point | RFC 9382 | RFC 9382 | Yes |
-| SPAKE2 N point | RFC 9382 | RFC 9382 | Yes |
-| SPAKE2 transcript | `SHA-256(pA \|\| pB \|\| K)` | `SHA-256(pA \|\| pB \|\| K)` | Yes |
-| Double Check derivation | `SHA-256(key \|\| "styx-double-check-v1")` | `SHA-256(key \|\| "styx-double-check-v1")` | Yes |
-| Double Check format | 6-digit, `num % 1000000` | 6-digit, `num % 1000000` | Yes |
+| ChaCha20-Poly1305 nonce | 12 bytes | 12 bytes | Shape only; no ciphertext interoperability qualification |
+| ChaCha20-Poly1305 wire format | `nonce(12) \|\| ciphertext \|\| tag(16)` | `nonce(12) \|\| ciphertext \|\| tag(16)` | Shape only; no ciphertext interoperability qualification |
+| HKDF info strings | `styx-send-`, `styx-recv-` | `styx-send-`, `styx-recv-` | Reference labels only |
+| Directional key derivation | Lexicographic pubkey comparison | Lexicographic pubkey comparison | Reference ordering only |
+| SPAKE2 curve | P-256 | P-256 | Reference parameter only; no complete protocol qualification |
+| SPAKE2 point format | Uncompressed (65 bytes) | Uncompressed (65 bytes) | Shape only; no complete protocol qualification |
+| SPAKE2 M point | RFC 9382 | RFC 9382 | Reference parameter only |
+| SPAKE2 N point | RFC 9382 | RFC 9382 | Reference parameter only |
+| SPAKE2 transcript | `SHA-256(pA \|\| pB \|\| K)` | `SHA-256(pA \|\| pB \|\| K)` | Reference expression only; no authenticated-pairing qualification |
+| Double Check derivation | `SHA-256(key \|\| "styx-double-check-v1")` | `SHA-256(key \|\| "styx-double-check-v1")` | Display-code helper only |
+| Double Check format | 6-digit, `num % 1000000` | 6-digit, `num % 1000000` | Display format only |
 | Shamir GF(256) polynomial | `x^8 + x^4 + x^3 + x + 1` (0x11B) | `x^8 + x^4 + x^3 + x + 1` (0x11B) | Yes |
 | Shamir share format | `styx-share-v1:{idx}:{b64}` | `styx-share-v1:{idx}:{b64}` | Yes |
 | HLC canonical format | `ISO8601Z-{counter}-{nodeId}` | `ISO8601Z-{counter}-{nodeId}` | Yes |
@@ -4155,7 +4157,7 @@ Styx.js is designed to be wire-compatible with the Dart Styx library. Two peers 
 
 ### Key Alignment Parameters
 
-These parameters MUST match exactly between Dart and JS for cross-platform operation:
+The following reference parameters are useful for format comparisons; matching them is not sufficient to establish cross-platform operation:
 
 1. **ChaCha20-Poly1305 nonce**: Always 12 bytes. The wire format is `nonce(12) || ciphertext || tag(16)`.
 
@@ -4171,7 +4173,7 @@ These parameters MUST match exactly between Dart and JS for cross-platform opera
 
 ### Generating Cross-Platform Test Vectors
 
-To verify interoperability, generate test vectors from one platform and verify on the other:
+The unchanged illustrative snippet below generates selected values for comparison, not proof of complete cryptographic or peer interoperability:
 
 ```js
 import {
@@ -4214,7 +4216,7 @@ console.log('Recv key:', bytesToHex(keys.receiveKey));
 const enc = new StyxEncryptor(keys.sendKey, keys.receiveKey);
 const ciphertext = enc.encrypt(payload);
 console.log('Ciphertext:', bytesToHex(ciphertext));
-// Share ciphertext hex with Dart side for decryption verification
+// Local output-shape illustration only; no Dart decryption verification is established
 
 // 5. Shamir round-trip
 import { KeyBackup, ShamirShare } from 'styx-js';
@@ -4234,15 +4236,15 @@ console.log('Shares:', shares.map(s => s.serialize()));
 | **Custode** | The other peer in a Styx ledger pair. Italian for "guardian" -- the person who safeguards the shared data. |
 | **BIP-39** | Bitcoin Improvement Proposal 39. A standard for generating mnemonic phrases from a wordlist of 2048 English words. Styx uses 6-word mnemonics for remote pairing. |
 | **ChaCha20-Poly1305** | An AEAD (Authenticated Encryption with Associated Data) cipher. ChaCha20 provides confidentiality; Poly1305 provides integrity. 12-byte nonce, 16-byte authentication tag. |
-| **Double Check** | A 6-digit verification code derived from the SPAKE2 session key. Users compare codes verbally to confirm they completed SPAKE2 with the correct peer. |
+| **Double Check** | A 6-digit display-code helper derived from the SPAKE2 session key for verbal comparison in the legacy remote-pairing reference; matching codes alone do not establish complete peer authentication. |
 | **Ed25519** | An elliptic curve digital signature algorithm using the Edwards curve Curve25519. Produces 32-byte public keys and 64-byte signatures. |
 | **EventType** | Category of a ledger event: `transaction`, `message`, `sos`, `config`, `rekey`, `merge`, `pruneRequest`, `pruneAck`. |
-| **Fork** | When two peers create events concurrently from the same chain head, producing divergent branches. Resolved by deterministic merge. |
+| **Fork** | Divergent branches from the same chain head. Deterministic ordering is a separate reference helper, not automatic peer convergence. |
 | **GF(256)** | Galois Field with 256 elements. The finite field used by Shamir's Secret Sharing for byte-level polynomial arithmetic. |
 | **Genesis Event** | The first event in the hash chain. Has `previousHash: null` and `VectorClock(0, 0)`. Type is `config`. |
 | **HKDF** | HMAC-based Key Derivation Function (RFC 5869). Extracts and expands key material from a shared secret. |
 | **HLC** | Hybrid Logical Clock. Combines wall-clock time with a logical counter and node ID to provide monotonic, globally-unique timestamps. |
-| **Merge Event** | A special event (`type: 'merge'`) appended to linearize forked branches. Contains hashes of both branch tips and the common ancestor. |
+| **Merge Event** | A reference event structure (`type: 'merge'`) describing branch tips and an ancestor; the facade does not orchestrate automatic fork resolution or peer synchronization. |
 | **Mnemonic** | A sequence of BIP-39 words used for remote pairing. Default length is 6 words. Converted to SPAKE2 password via UTF-8 encoding. |
 | **NIP-01** | Nostr Implementation Possibility 01. The basic protocol for Nostr events: id (SHA-256), pubkey, created_at, kind, tags, content, sig (schnorr). |
 | **Node ID** | First 8 hex characters of a peer's Ed25519 public key. Used as the HLC node identifier. |
@@ -4250,7 +4252,7 @@ console.log('Shares:', shares.map(s => s.serialize()));
 | **P-256** | NIST P-256 elliptic curve (also called secp256r1 or prime256v1). Used for SPAKE2 in Styx. |
 | **Peer Role** | `A` or `B`, determined by lexicographic ordering of Ed25519 public keys. The peer with the smaller key is `A`. Affects vector clock increment and directional key assignment. |
 | **Pruning** | JavaScript v1 pruning is disabled fail-closed because payload replacement cannot preserve full verifiability. Existing v1 records remain readable but already-pruned payloads cannot be reconstructed or fully verified. |
-| **REKEY** | The process of migrating identity to a new device. The old device signs a "blessing" event containing the new public key. |
+| **REKEY** | A local reference blessing event containing a new public key, not operational migration or history transfer. Incoming REKEY admission is disabled in JavaScript v1. |
 | **schnorr** | Schnorr signature scheme over secp256k1. Used for NIP-01 Nostr event signing (distinct from Ed25519 used for Styx events). |
 | **secp256k1** | The elliptic curve used by Bitcoin and Nostr. Styx derives a secp256k1 keypair from Ed25519 keys via HKDF for Nostr compatibility. |
 | **Shamir's Secret Sharing** | A (t, n) threshold secret sharing scheme. A secret is split into n shares such that any t shares can reconstruct it, but t-1 shares reveal nothing. |

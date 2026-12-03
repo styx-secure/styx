@@ -69,6 +69,8 @@ await ledger.initialize();
 
 ## Pairing
 
+These are historical `SovereignLedger` reference surfaces, not `StyxChat` MLS invitations or a qualified complete peer-authentication flow. The facade's `startRemotePairing` only generates or echoes a local mnemonic string, without validating supplied input or starting a responder exchange. The application must separately orchestrate `RemotePairingService` message exchange over its own channel and peer-key exchange; a local `ready` state is not proof of complete peer authentication or operational connectivity.
+
 ### QR (local)
 
 ```js
@@ -97,7 +99,7 @@ const mnemonic = await ledger.startRemotePairing();
 // Device B — responder
 await ledger.startRemotePairing('abandon ability able about above absent');
 
-// Both devices derive the same 6-digit verification code
+// Requires separate service exchange before a display code is available
 const code = await ledger.getDoubleCheckCode();
 // → "483 291"
 
@@ -127,7 +129,7 @@ lands.
 | Transport | Peer sees your IP? | Relay sees your IP? | Relay reads content? |
 |-----------|:------------------:|:-------------------:|:--------------------:|
 | **Nostr relay** | No | Yes | No (E2E encrypted) |
-| **Nostr + Tor** | No | No | No |
+| **Nostr + Tor** | Unavailable in this SDK | Unavailable in this SDK | No routing or anonymity qualification |
 | **WebRTC direct** | Yes | N/A | N/A |
 | **WebRTC via TURN** | No | TURN sees IP | No |
 
@@ -147,7 +149,7 @@ WebRTC is an optional low-latency channel where both peers accept the IP visibil
 1. **Nostr relays** — Primary channel, E2E encrypted, with no direct peer IP disclosure through the relay path
 2. **WebRTC DataChannel** — Optional direct P2P for low-latency use cases
 
-Events are signed with NIP-01 schnorr/secp256k1 for relay acceptance. Content is encrypted with ChaCha20-Poly1305 (12-byte nonce, compatible with Dart implementation).
+Events are signed with NIP-01 schnorr/secp256k1 for relay acceptance. The reference transport uses ChaCha20-Poly1305 with a 12-byte nonce. Shared primitive names and nonce length do not establish cross-stack ciphertext interoperability with Dart.
 
 These transport capabilities do not override the v1 ledger containment above: transport delivery
 can occur while the receiving facade still rejects the event before ledger admission.
@@ -194,7 +196,7 @@ npm run test:webrtc:manual  # Manual WebRTC test page (http://localhost:3456)
 | **Ledger** (8 files) | 82 | Jest | Events, vector clocks, HLC, event factory, chain validation, fork/merge, pruning |
 | **Storage** | 24 | Jest | All 4 memory stores (ledger, peer, outbox, key) |
 | **Transport** (2 files) | 43 | Jest | TransportMessage, failover, outbox worker, NostrTransport, RelayPool (mock) |
-| **Pairing** | 18 | Jest | TrustStore, QR pairing, remote pairing full flow |
+| **Pairing** | — | Jest | Historical TrustStore, QR and local remote-pairing helper coverage; not a qualified complete peer-authentication flow |
 | **Facade** | 20 | Jest | SovereignLedger lifecycle, events, history, backup, pruning |
 | **Utils** | 30 | Jest | Hex, base64, concat, constant-time compare, EventEmitter |
 | **E2E Integration** | 5 | Jest | Two-peer flow, Shamir backup, chain validation, identity persistence |
@@ -256,23 +258,23 @@ node test/webrtc/manual/sniffer.js    # Proxy on :17888, forwards to relay
 | Hash chain (SHA-256) | ✓ | ✓ | ✓ | chainHash, compositeHash identical |
 | Vector clocks | ✓ | ✓ | ✓ | toBytes, toJSON, increment, merge identical |
 | HLC timestamps | ✓ | ✓ | ✓ | Decimal counter format, canonical string compatible |
-| QR pairing | ✓ | ✓ | ✓ | JSON format: `{"pk","n","r"}` |
-| Remote pairing (SPAKE2) | ✓ | ✓ | ✓ | P-256, uncompressed points, compatible transcript |
-| Double Check codes | ✓ | ✓ | ✓ | `styx-double-check-v1` suffix, 3-byte truncation |
+| QR pairing helpers | Reference | Reference | Format only | Legacy JSON format `{"pk","n","r"}`; not a qualified complete authentication flow |
+| Remote pairing (SPAKE2) helpers | Reference | Reference | Not qualified | Experimental operations, not a complete authenticated-pairing guarantee |
+| Double Check codes | Reference | Reference | Format only | `styx-double-check-v1` suffix and 3-byte display-code helper; matching codes alone are not complete peer authentication |
 | Nostr transport | ✓ | ✓ | — | NIP-01 schnorr signing, round-trip verified with strfry |
 | WebRTC transport | — | ✓ | — | Tested with Chromium + Firefox via Playwright |
 | Email transport | ✓ | — | — | Not applicable in browser |
-| Tor routing | ✓ | — | — | Not available in browser (use Tor Browser) |
-| GDPR pruning | ✓ | ✓ | — | Bilateral and unilateral prune protocols |
+| Tor routing | Unavailable | Unavailable | — | Dart opt-ins and wrapper connect/send reject unconditionally; the browser SDK provides no Tor routing |
+| Logical payload removal | Reference | Disabled in v1 | — | Dart reference pruning is not legal compliance or erasure of replicas, backups or recipients' copies |
 | Retention policies | ✓ | ✓ | — | Time-based expiry with type filters |
 | Shamir backup | ✓ | ✓ | ✓ | GF(256), `styx-share-v1:index:base64` format |
 | Re-keying | ✓ | ✓ | — | REKEY blessing event creation |
 | Fork detection + merge | ✓ | ✓ | — | Deterministic ordering by VC total, then pubkey |
-| Push Bridge (FCM/APNs) | ✓ | — | — | Not applicable in browser |
-| ChaCha20-Poly1305 | ✓ | ✓ | ✓ | 12-byte nonce, compatible with Dart |
+| Push Bridge (FCM/APNs) | Scaffold | — | — | Supplied Go main has memory registrations, no relay client and a logging-only sender; Node/Web Push is a separate stateful companion |
+| ChaCha20-Poly1305 | ✓ | ✓ | Not qualified | A shared primitive and 12-byte nonce do not establish cross-stack ciphertext interoperability |
 | IndexedDB persistence | — | ✓ | — | Browser-only, not tested in Node.js |
 | In-memory (ephemeral) | — | ✓ | — | 24 tests, all 4 stores covered |
-| Dart ↔ JS interop | — | — | ✓ | 22 test vectors verified |
+| Selected Dart ↔ JS vectors | — | — | Vector evidence only | 22 selected vectors; not full ciphertext, pairing or cross-peer interoperability |
 
 ## Dependencies
 
@@ -298,7 +300,7 @@ styx-js/
 │   │   ├── key-exchange.js          # X25519 DH + Ed→X25519 conversion
 │   │   ├── key-derivation.js        # HKDF directional keys (styx-send-/styx-recv-)
 │   │   ├── encryption.js            # ChaCha20-Poly1305 (12-byte nonce)
-│   │   ├── spake2.js                # SPAKE2 on P-256 (Dart-compatible)
+│   │   ├── spake2.js                # Legacy SPAKE2 on P-256; no complete cross-stack pairing qualification
 │   │   ├── shamir.js                # Shamir SSS GF(256), styx-share-v1 format
 │   │   └── mnemonic.js              # BIP-39, PBKDF2-SHA512, Double Check
 │   ├── ledger/
@@ -308,7 +310,7 @@ styx-js/
 │   │   ├── event-factory.js         # Signed event creation
 │   │   ├── chain-validator.js       # Chain integrity checks
 │   │   ├── fork-merge.js            # Fork detection + deterministic merge
-│   │   ├── pruning.js               # GDPR pruning + retention
+│   │   ├── pruning.js               # Disabled legacy-v1 pruning + retention helpers
 │   │   └── ledger-service.js        # High-level ledger facade
 │   ├── storage/
 │   │   ├── store-interface.js       # Abstract interfaces (4 stores)
