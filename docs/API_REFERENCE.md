@@ -42,7 +42,7 @@ Complete API documentation for the Styx library — sovereign, peer-to-peer cryp
 
 ### What is Styx
 
-Styx is a Dart/Flutter library for building sovereign, peer-to-peer cryptographic ledgers. Two peers — called **Affidante** and **Custode** — maintain a shared, tamper-evident event chain without any central server. Every event is signed with Ed25519, hash-chained with SHA-256, and causally ordered via vector clocks.
+Styx provides Dart/Flutter reference components for local signed-event chains and peer-related interfaces. The peer roles are called **Affidante** and **Custode**. The components use Ed25519 signatures, SHA-256 hash links and vector clocks; these mechanisms do not establish complete application integrity or an operational shared-ledger synchronization flow.
 
 ### Layered Architecture
 
@@ -66,7 +66,7 @@ The legacy pairing and ledger APIs below are experimental reference components, 
 
 1. **Generate identity** — Ed25519 keypair via `IdentityManager`.
 2. **Pair** — Exchange public keys via QR code (local) or BIP-39 mnemonic (remote).
-3. **Exchange events** — Append signed events to the hash chain, sync via Nostr relays.
+3. **Create local events** — Append signed events to the local hash chain; the Dart facade does not provide an operational peer-delivery/synchronization flow.
 4. **Resolve forks** — Deterministic merge when peers produce concurrent events.
 5. **Prune** — Application-directed logical payload removal; not GDPR compliance or erasure of replicas, backups or recipients' copies.
 
@@ -184,29 +184,29 @@ await ledger.confirmPairing(peerAlias: 'Bob');
 - The Double Check code is derived from the SPAKE2 session key via SHA-256 truncation to 6 decimal digits.
 - States flow: `idle → mnemonicGenerated → waitingForPeer → spake2InProgress → doubleCheckPending → completed`.
 
-### 3.3 Sending and Receiving Transactions
+### 3.3 Local Event Creation and Reference Subscriptions
 
-**Scenario:** Two paired peers exchange signed events over the shared ledger.
+**Scenario:** Create local signed events and inspect historical subscription surfaces. The Dart facade appends events locally; these calls do not provide transport/outbox delivery or peer synchronization.
 
 **Prerequisites:** Both devices are paired (`StyxState.ready`).
 
 ```dart
-// Send a transaction
+// Create a local transaction (historical API name retained)
 await ledger.sendTransaction(
   payload: utf8.encode(jsonEncode({'amount': 100, 'note': 'Dinner'})),
 );
 
-// Send a text message
+// Create a local text event (not peer delivery)
 await ledger.sendMessage(
   payload: utf8.encode('Thanks for dinner!'),
 );
 
-// Send a config event
+// Create a local config event
 await ledger.sendConfig(
   payload: utf8.encode(jsonEncode({'theme': 'dark'})),
 );
 
-// Listen for incoming events
+// Historical subscription surface; no peer-delivery guarantee
 final stream = ledger.eventStream;
 stream.remoteEvents.listen((event) {
   print('Received ${event.eventType} from peer');
@@ -221,11 +221,11 @@ stream.eventsByType(EventType.transaction).listen((event) {
 
 **Notes:**
 - Each event includes: previous hash, vector clock, HLC timestamp, payload, sender pubkey, and Ed25519 signature.
-- Events are delivered in causal order via the outbox queue.
+- The Dart facade's event-creation path appends locally; no causal peer-delivery or receipt guarantee is established by this snippet.
 
 ### 3.4 SOS Handling
 
-**Scenario:** A user sends an emergency signal to their peer.
+**Scenario:** Create a local SOS event. The reference facade is not an operational emergency service and these calls do not establish peer delivery or receipt.
 
 **Prerequisites:** Paired state.
 
@@ -376,10 +376,10 @@ await ledger.setPrivacyProfile(PrivacyProfile.private);
 
 // Three profiles available:
 // - balanced:  Real pushes only. Zero extra battery. Push provider sees timing.
-// - private:   Poisson-distributed dummy pushes (~4-6/day). App wakes but
-//              does zero network I/O for dummies.
-// - paranoid:  Dummy pushes with real relay connections. Traffic patterns
-//              fully masked. Higher battery cost.
+// - private:   The client discards dummy payloads locally.
+//              No traffic-pattern or metadata-privacy guarantee.
+// - paranoid:  Dummy payloads invoke the relay-connection callback.
+//              No traffic-pattern masking or battery qualification.
 
 // The push handler automatically routes:
 // - Real push   → wake up, download events, process outbox
@@ -3268,7 +3268,7 @@ Future<void> dispose()
 
 ### `TorManager`
 
-> Manages the Tor SOCKS5 proxy lifecycle.
+> Reference proxy-lifecycle interface. Its port is not consumed by an operational SDK transport; Tor/SOCKS5 routing remains unavailable.
 
 #### Constructor
 
@@ -3611,8 +3611,8 @@ enum PrivacyProfile { balanced, private, paranoid }
 | Value | Description | Battery | Privacy |
 |-------|-------------|---------|---------|
 | `balanced` | Real pushes only | Zero extra | Low (timing visible to provider) |
-| `private` | Poisson-distributed dummies (~4-6/day), no network on dummy wake | Minimal | Medium (temporal patterns masked) |
-| `paranoid` | Dummies with real relay connections | Measurable | High (traffic patterns fully masked) |
+| `private` | Client discards dummy payloads locally | Not qualified | No traffic-pattern or metadata-privacy guarantee |
+| `paranoid` | Client invokes relay-connection callback for dummy payloads | Not qualified | No traffic-pattern or metadata-privacy guarantee |
 
 #### Static Methods
 
@@ -3879,7 +3879,7 @@ The **Push Bridge Server** is a legacy Go HTTP scaffold with mutable registratio
 
 #### `POST /register`
 
-Registers (or updates) a device for push notifications. Idempotent — if a registration with the same `fcm_token` already exists, it is overwritten (upsert). After registration, the server subscribes to the device's `nostr_pubkey` on the Nostr relay pool.
+Registers (or updates) a device in process memory. Idempotent — if a registration with the same `fcm_token` already exists, it is overwritten (upsert). The scaffold calls its subscriber interface, but the supplied nil-relay wiring does not establish a Nostr relay subscription or notification delivery.
 
 **Request body** (`Content-Type: application/json`):
 
@@ -4024,7 +4024,7 @@ Returned with HTTP `400`. Body is JSON-formatted but `Content-Type` is `text/pla
 
 ### Push Notification Payload
 
-The server sends **data-only** push notifications (no visible alert). The payload schema is strictly validated — only the keys listed below are allowed.
+The scaffold constructs **data-only** wake-up payloads with the fields below. The supplied sender logs them; it does not deliver FCM/APNs notifications.
 
 #### PushPayload
 
@@ -4052,11 +4052,11 @@ The server sends **data-only** push notifications (no visible alert). The payloa
 
 #### NostrSubscriber
 
-Runs as a background goroutine. Subscribes to Nostr relays and listens for events where the `p` tag matches a registered public key. When a matching event is received, it triggers a wake-up push notification to all devices registered for that public key.
+The subscriber interface describes relay listening and dispatcher invocation for matching public keys. With the nil relay client supplied by `main.go`, it establishes no operational relay subscription or wake-up notification delivery.
 
 #### DummyScheduler
 
-Runs as a background goroutine with a **1-second ticker**. On each tick, it iterates over all registrations and, for each registration with a non-zero privacy profile lambda, generates a Poisson-distributed random delay. If the delay is less than 1 second, a dummy push notification is sent.
+The scheduler scaffold runs with a **1-second ticker** and samples delays using each registration's privacy-profile lambda. Eligible ticks construct a dummy payload and invoke the sender interface; the supplied `LogSender` only logs it. The reference profile parameters below do not qualify delivered notifications or metadata privacy.
 
 | Profile | Lambda | Mean Interval |
 |---------|--------|---------------|
@@ -4092,6 +4092,6 @@ Runs as a background goroutine with a **1-second ticker**. On each tick, it iter
 | **Retention policy** | Time-based rule for automatic pruning of specific event types |
 | **SPAKE2** | Password-Authenticated Key Exchange on P-256, used in remote pairing |
 | **Shamir SSS** | Shamir's Secret Sharing — splits a secret into N shares, any K reconstruct |
-| **SOCKS5** | Proxy protocol used by Tor for transport routing |
+| **SOCKS5** | Proxy protocol; Tor/SOCKS5 routing is unavailable in the current SDK |
 | **Vector clock** | 2-element counter `(a, b)` tracking causal ordering between peers |
 | **X25519** | Elliptic curve Diffie-Hellman used for key exchange and message encryption |

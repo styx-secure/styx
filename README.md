@@ -228,7 +228,7 @@ Styx is structured as a monorepo of composable packages, layered bottom-up:
 ├──────────────┬──────────────┬───────────────────────────┤
 │  transport   │ push_bridge  │      ledger_engine        │
 │  Nostr·Email │ FCM/APNs     │  Hash chain · HLC · Merge │
-│  Tor·Outbox  │ Privacy      │  Pruning · VectorClock    │
+│  Outbox      │ Privacy      │  Pruning · VectorClock    │
 ├──────────────┴──────────────┴───────────────────────────┤
 │                     storage                             │
 │              Drift + SQLCipher (AES-256)                │
@@ -266,7 +266,7 @@ These are experimental reference components, not a qualified complete peer-authe
 
 ### Offline & Sync
 - Bounded offline queueing in the reference outbox; no post-reopen sending guarantee
-- Deterministic merge on reconnect (order by vector clock sum, then lexicographic pubkey)
+- Reference deterministic-merge helper (order by vector clock sum, then lexicographic pubkey); the Dart facade creates local events, not an operational peer-delivery/synchronization flow
 - Reference failover transports: Nostr → Email/IMAP. Tor/SOCKS5 routing is unavailable: `enableTor: true`, `useTor: true` and `TorTransportDecorator.connect()`/`send()` reject unconditionally with `UnsupportedError`, even with a ready Tor manager; no direct fallback from that opt-in or anonymity guarantee
 
 ### Privacy and retention
@@ -329,10 +329,10 @@ styx/
 │   ├── crypto_core/           # Identity & cryptography primitives
 │   ├── storage/               # Encrypted persistence (Drift + SQLCipher)
 │   ├── ledger_engine/         # Event chain, clocks, merge, pruning
-│   ├── transport/             # Nostr, Email, Tor, failover, outbox
+│   ├── transport/             # Nostr, Email, failover, outbox; Tor unavailable
 │   ├── push_bridge_client/    # Flutter push notification client
 │   └── styx/                  # Public façade (SovereignLedger)
-├── push_bridge_server/        # Go microservice for push bridging
+├── push_bridge_server/        # Legacy Go scaffold; logging-only supplied sender for push bridging
 ├── test_integration/          # Cross-package integration tests
 └── docs/                      # Architecture, security, API, and historical records
 ```

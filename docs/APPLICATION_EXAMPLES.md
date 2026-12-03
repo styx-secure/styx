@@ -8,14 +8,14 @@ Questo documento conserva 10 schemi illustrativi storici, non applicazioni quali
 
 ## 1. Messaggistica P2P Privata
 
-**Descrizione:** Un'app di messaggistica uno-a-uno dove ogni messaggio è un evento firmato crittograficamente e sincronizzato tramite relay Nostr. Nessun server centrale conserva i messaggi: solo i due peer possiedono la cronologia. Messaggi offline vengono recapitati automaticamente al riconnessione grazie al merge deterministico.
+**Descrizione:** Schema storico di messaggistica uno-a-uno basato su eventi firmati. La facciata Dart crea eventi locali e non offre un flusso operativo di consegna o sincronizzazione tra peer. Relay e destinatari possono conservare copie secondo le proprie regole; non è qualificato un recapito offline automatico.
 
 **Perché Styx:**
-- Nessun server applicativo dedicato: i messaggi transitano sui relay Nostr come blob opachi (i relay osservano comunque i metadati di trasporto) e vivono permanentemente solo sui dispositivi dei due peer
+- Il trasporto di riferimento usa relay Nostr: cifratura del contenuto e metadati osservabili non escludono la conservazione di copie da parte dei relay
 - Lo schema usa firme Ed25519; non attesta da solo identità del mittente o integrità applicativa completa
 - Tor non è disponibile; il profilo `paranoid` non attesta anonimato o occultamento completo dei pattern
-- La coda outbox garantisce la consegna anche con connettività intermittente
-- Il pruning bilaterale consente di cancellare consensualmente messaggi specifici
+- L'outbox di riferimento non attesta consegna, ricezione o recupero dopo riapertura
+- Il pruning bilaterale descrive rimozione logica di payload selezionati, non cancellazione di tutte le copie
 
 **Tipi di evento usati:** `message`, `config`
 
@@ -154,9 +154,9 @@ class PrivateMessenger {
 
 **Scenari chiave:**
 - **Profilo privacy illustrativo:** Tor non è disponibile; relay e infrastruttura push osservano metadati. Questo schema non è qualificato per comunicazioni sensibili.
-- **Messaggi offline:** Entrambi scrivono messaggi in aereo. All'atterraggio, il merge deterministico linearizza la conversazione senza perdere nessun messaggio.
+- **Messaggi offline:** L'ordinamento deterministico di eventi locali è distinto dalla consegna o riconciliazione tra dispositivi; non attesta assenza di perdite.
 - **Rimozione logica:** Il motivo API `gdprArticle17` seleziona la rimozione del payload con hash conservato; non attesta conformità GDPR, verificabilità completa né cancellazione di altre copie.
-- **Cambio telefono:** Il protocollo di re-keying (`blessNewDevice`) consente di migrare l'identità crittografica al nuovo dispositivo senza perdere la cronologia.
+- **Cambio telefono:** `blessNewDevice` è una superficie di re-keying di riferimento, non una garanzia completa di migrazione o conservazione della cronologia.
 
 ---
 
@@ -303,19 +303,19 @@ class WhistleblowerApp {
     }
   }
 
-  /// Esporta la catena validata per uso legale.
+  /// Controlli tecnici locali sulla catena di riferimento; nessuna attestazione legale.
   Future<bool> exportForLegalUse() async {
     final error = await _ledger.validateChain();
     return error == null;
-    // Se la catena è valida, ogni segnalazione è firmata e timestampata:
-    // prova crittografica ammissibile in procedimenti legali.
+    // L'esito riguarda i controlli locali su hash, firme e ordinamento HLC.
+    // Non attesta veridicità, identità umana, completezza o ammissibilità legale.
   }
 }
 ```
 
 **Scenari chiave:**
 - **Segnalazione di straordinari non pagati:** Firme e timestamp sono dati tecnici; non attestano da soli veridicità o data certa delle segnalazioni.
-- **Pericolo immediato:** Un lavoratore scopre una violazione grave della sicurezza (es. cavi scoperti, assenza di DPI). L'SOS con geolocalizzazione raggiunge immediatamente il rappresentante sindacale.
+- **Pericolo immediato:** L'evento SOS locale non attesta invio o ricezione. Lo schema non è un servizio di emergenza e non sostituisce canali di soccorso qualificati.
 - **Limite di rete:** Tor non è disponibile; il profilo `paranoid` e le push dummy non attestano anonimato contro osservatori di rete.
 - **Caso risolto:** La rimozione logica dei payload selezionati non attesta cancellazione di tutti i dati personali, conformità GDPR o verificabilità completa della catena.
 
@@ -552,7 +552,7 @@ class DigitalNotaryApp {
     );
   }
 
-  /// Verifica l'integrità dell'intera catena di notarizzazioni.
+  /// Esegue i controlli locali della catena; non attesta integrità applicativa completa.
   Future<bool> verifyChainIntegrity() async {
     final error = await _ledger.validateChain();
     return error == null;
@@ -583,7 +583,7 @@ class DigitalNotaryApp {
 
 ## 5. Custodia Condivisa Figli
 
-**Descrizione:** Un'app per genitori separati che gestiscono la custodia condivisa dei figli. Registra scambi di custodia, spese per i figli, comunicazioni importanti e accordi. Ogni azione è firmata e verificabile — utile anche in contesti legali.
+**Descrizione:** Schema illustrativo per eventi relativi a custodia condivisa, spese e accordi. Le firme e i controlli locali della catena non attestano identità umana, completezza applicativa o valore probatorio legale.
 
 **Perché Styx:**
 - Il ledger firmato non attesta da solo valore probatorio legale degli scambi di custodia
@@ -691,12 +691,12 @@ class CustodyApp {
     );
   }
 
-  /// Esporta lo storico per uso legale (la catena è verificabile indipendentemente).
+  /// Controlli locali sulla catena di riferimento; nessuna attestazione legale.
   Future<bool> verifyForLegal() async {
     final error = await _ledger.validateChain();
     return error == null;
-    // Se true, l'intero storico è integro e ogni evento
-    // porta la firma Ed25519 del genitore che l'ha creato.
+    // L'esito riguarda hash, firme rispetto alle chiavi evento e ordinamento HLC.
+    // Non attesta identità genitoriale, completezza o integrità applicativa completa.
   }
 }
 ```
@@ -714,7 +714,7 @@ class CustodyApp {
 
 **Perché Styx:**
 - La doppia firma (entrambi i peer firmano i propri eventi) crea un registro bilaterale di impegni
-- Il merge deterministico garantisce che anche accordi creati simultaneamente convergano
+- Il merge di riferimento ordina gli eventi disponibili; non attesta sincronizzazione o convergenza di dispositivi reali
 - La retention policy automatica gestisce la scadenza della documentazione contrattuale
 - Lo schema non elimina i rischi di esposizione dei dati o dei metadati presso terze parti
 
@@ -961,7 +961,7 @@ class AccountabilityApp {
 
 ## 8. Dead Man's Switch / Eredità Digitale
 
-**Descrizione:** Un'app per la pianificazione dell'eredità digitale tra un titolare e un fiduciario (coniuge, figlio, avvocato). Il titolare registra beni digitali, credenziali, istruzioni da seguire in caso di incapacità o decesso. Il backup Shamir garantisce che l'accesso sia possibile anche quando il titolare non è più disponibile. Un meccanismo di "dead man's switch" richiede un check-in periodico: se il titolare non risponde entro un intervallo configurabile, il fiduciario viene allertato.
+**Descrizione:** Schema illustrativo storico per check-in e riferimenti a backup Shamir, non un servizio operativo di eredità digitale. La ricostruzione richiede share valide e disponibili; non sono qualificati accesso futuro, disponibilità, consegna di avvisi o gestione di credenziali sensibili.
 
 **Perché Styx:**
 - Il backup Shamir divide la chiave privata tra più eredi con soglia configurabile
@@ -1105,10 +1105,10 @@ class DigitalEstateApp {
 **Descrizione:** Schema illustrativo per checkpoint e conferme firmati tra mittente e corriere. Non è un'applicazione qualificata per consegne di valore, documenti legali o farmaci, né una garanzia completa di catena di custodia.
 
 **Perché Styx:**
-- Ogni passaggio di mano è un evento firmato da chi lo effettua — catena di custodia crittografica
+- Lo schema registra eventi firmati rispetto a chiavi; non attesta passaggi di mano reali, identità umana o una catena di custodia completa
 - Il pairing QR consente di collegare mittente e corriere al momento del ritiro
 - La geolocalizzazione nel payload non attesta da sola il percorso reale o la provenienza del dato
-- La sincronizzazione offline gestisce consegne in aree con copertura intermittente
+- La creazione di eventi locali non attesta consegna o sincronizzazione offline tra peer
 
 **Tipi di evento usati:** `transaction`, `message`, `config`
 

@@ -127,7 +127,7 @@ lands.
 | Transport | Peer sees your IP? | Relay sees your IP? | Relay reads content? |
 |-----------|:------------------:|:-------------------:|:--------------------:|
 | **Nostr relay** | No | Yes | No (E2E encrypted) |
-| **Nostr + Tor** | No | No | No |
+| **Nostr + Tor** | Unavailable in this SDK | Unavailable in this SDK | No routing or anonymity qualification |
 | **WebRTC direct** | Yes | N/A | N/A |
 | **WebRTC via TURN** | No | TURN sees IP | No |
 
@@ -272,7 +272,7 @@ node test/webrtc/manual/sniffer.js    # Proxy on :17888, forwards to relay
 | ChaCha20-Poly1305 | ✓ | ✓ | Not qualified | A shared primitive and 12-byte nonce do not establish cross-stack ciphertext interoperability |
 | IndexedDB persistence | — | ✓ | — | Browser-only, not tested in Node.js |
 | In-memory (ephemeral) | — | ✓ | — | 24 tests, all 4 stores covered |
-| Dart ↔ JS interop | — | — | ✓ | 22 test vectors verified |
+| Selected Dart ↔ JS vectors | — | — | Vector evidence only | 22 selected vectors; not full ciphertext, pairing or cross-peer interoperability |
 
 ## Dependencies
 
@@ -298,7 +298,7 @@ styx-js/
 │   │   ├── key-exchange.js          # X25519 DH + Ed→X25519 conversion
 │   │   ├── key-derivation.js        # HKDF directional keys (styx-send-/styx-recv-)
 │   │   ├── encryption.js            # ChaCha20-Poly1305 (12-byte nonce)
-│   │   ├── spake2.js                # SPAKE2 on P-256 (Dart-compatible)
+│   │   ├── spake2.js                # Legacy SPAKE2 on P-256; no complete cross-stack pairing qualification
 │   │   ├── shamir.js                # Shamir SSS GF(256), styx-share-v1 format
 │   │   └── mnemonic.js              # BIP-39, PBKDF2-SHA512, Double Check
 │   ├── ledger/

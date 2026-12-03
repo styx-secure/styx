@@ -436,9 +436,9 @@ const rangeEvents = await ledger.getHistoryRange({
 });
 ```
 
-### 3.10 E2E Encrypted Chat via Nostr
+### 3.10 Historical Ledger/Nostr Snippet (Not Operational in v1)
 
-**Scenario:** Two paired peers exchange encrypted messages via Nostr relays. Relays see only opaque ciphertext.
+**Scenario:** Historical illustration of the legacy `SovereignLedger` transport surfaces, not a working v1 conversation. Current inbound v1 ledger events are rejected before admission, so the receiving example below does not establish message reception. This is distinct from the `StyxChat` MLS chat invitation flow. Relays observe public routing, connection and timing metadata even where content is encrypted.
 
 ```js
 import {
@@ -473,15 +473,16 @@ await ledgerA.sendMessage({
   payload: encoder.encode('This is end-to-end encrypted!'),
 });
 
-// --- Peer B ---
-// Incoming messages are automatically decrypted and emitted
+// --- Historical Peer B subscription surface ---
+// Current v1 inbound ledger events are rejected before admission.
+// This unchanged callback is illustrative and does not receive peer events.
 const decoder = new TextDecoder();
 ledgerB.eventStream.onEventsByType(EventType.MESSAGE, (event) => {
   console.log('Received:', decoder.decode(event.payload));
-  // Output: "Received: This is end-to-end encrypted!"
+  // Historical intended output, not produced by current v1 peer admission.
 });
 
-// The relay only sees:
+// Illustrative envelope fields; relay metadata is not limited to this shape:
 // {
 //   kind: 30078,
 //   pubkey: "<derived secp256k1 pubkey>",
@@ -3208,7 +3209,7 @@ Implements all `PeerStore` methods. Re-key history is stored inline within the p
 
 ### `IndexedDBKeyStore`
 
-> IndexedDB-backed secure key store. Extends `SecureKeyStore`.
+> IndexedDB-backed reference key store. Extends `SecureKeyStore`; that interface name is not an at-rest protection guarantee or an encrypted-vault integration.
 
 #### Constructor
 
@@ -4236,7 +4237,7 @@ console.log('Shares:', shares.map(s => s.serialize()));
 | **Custode** | The other peer in a Styx ledger pair. Italian for "guardian" -- the person who safeguards the shared data. |
 | **BIP-39** | Bitcoin Improvement Proposal 39. A standard for generating mnemonic phrases from a wordlist of 2048 English words. Styx uses 6-word mnemonics for remote pairing. |
 | **ChaCha20-Poly1305** | An AEAD (Authenticated Encryption with Associated Data) cipher. ChaCha20 provides confidentiality; Poly1305 provides integrity. 12-byte nonce, 16-byte authentication tag. |
-| **Double Check** | A 6-digit verification code derived from the SPAKE2 session key. Users compare codes verbally to confirm they completed SPAKE2 with the correct peer. |
+| **Double Check** | A 6-digit display-code helper derived from the SPAKE2 session key for verbal comparison in the legacy remote-pairing reference; matching codes alone do not establish complete peer authentication. |
 | **Ed25519** | An elliptic curve digital signature algorithm using the Edwards curve Curve25519. Produces 32-byte public keys and 64-byte signatures. |
 | **EventType** | Category of a ledger event: `transaction`, `message`, `sos`, `config`, `rekey`, `merge`, `pruneRequest`, `pruneAck`. |
 | **Fork** | When two peers create events concurrently from the same chain head, producing divergent branches. Resolved by deterministic merge. |
