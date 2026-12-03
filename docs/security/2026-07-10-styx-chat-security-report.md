@@ -282,7 +282,7 @@ In MLS un KeyPackage (il suo `init_key`) è **monouso**: il Welcome è sigillato
 
 Questa sezione risponde a una domanda diretta: *dato l'accesso al traffico di rete, cosa si può estrarre?* Distingue due avversari, perché la differenza è netta e determina la severità reale delle vulnerabilità precedenti.
 
-**Cardine tecnico.** L'app di chat (`apps/chat/src/lib/config.js`) usa di default relay pubblici **su TLS** (`wss://relay.damus.io`, `wss://nos.lol`). Il `ws://` in chiaro compare solo nella demo `fidesvox` su `localhost`. Non esiste overlay Tor (la Fase D non è implementata), quindi l'IP reale del client è sempre esposto. Su Nostr, inoltre, le sottoscrizioni ai relay sono **aperte**: chiunque può collegarsi a un relay pubblico come normale client e leggerne gli eventi.
+**Cardine tecnico.** L'app di chat (`apps/chat/src/lib/config.js`) usa di default relay pubblici **su TLS** (`wss://relay.damus.io`, `wss://nos.lol`). Non esiste overlay Tor (la Fase D non è implementata), quindi l'IP reale del client è sempre esposto. Su Nostr, inoltre, le sottoscrizioni ai relay sono **aperte**: chiunque può collegarsi a un relay pubblico come normale client e leggerne gli eventi.
 
 ### 5.1 Avversario passivo (osserva ogni pacchetto, non interviene)
 
