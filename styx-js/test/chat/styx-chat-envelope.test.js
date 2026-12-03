@@ -37,7 +37,7 @@ const flush = async () => { for (let i = 0; i < 6; i++) await new Promise((r) =>
 const live = [];
 afterEach(() => { live.splice(0).forEach((c) => c.destroy()); });
 
-async function realPeer({ backend, channelName, alias, password = 'pw' }) {
+async function realPeer({ backend, channelName, alias, password = 'fixture passphrase number one' }) {
   const chat = new StyxChat();
   await chat.init({ password, backend, channelName, alias, allowInsecureTransport: true });
   live.push(chat);
@@ -78,7 +78,7 @@ describe('StyxChat + MLS state envelope', () => {
 
     // Reload bob from the legacy backend: init must migrate, then restore.
     const bob = new StyxChat();
-    await bob.init({ password: 'pw', backend, channelName: 'env-legacy', allowInsecureTransport: true });
+    await bob.init({ password: 'fixture passphrase number one', backend, channelName: 'env-legacy', allowInsecureTransport: true });
     live.push(bob);
     expect(bob.me.pubkey).toBe(bobPubkey);
 
@@ -107,7 +107,7 @@ describe('StyxChat + MLS state envelope', () => {
     await backend.set(MLS_MIGRATION_PENDING_KEY, { toVersion: 1 });
 
     const bob = new StyxChat();
-    await bob.init({ password: 'pw', backend, channelName: 'env-resume', allowInsecureTransport: true });
+    await bob.init({ password: 'fixture passphrase number one', backend, channelName: 'env-resume', allowInsecureTransport: true });
     live.push(bob);
 
     // The interrupted migration was completed: markers swept, backup gone, version set.
@@ -133,7 +133,7 @@ describe('StyxChat + MLS state envelope', () => {
     const before = new Map(backend.m);
 
     const bob = new StyxChat();
-    await expect(bob.init({ password: 'pw', backend, channelName: 'env-corrupt', allowInsecureTransport: true }))
+    await expect(bob.init({ password: 'fixture passphrase number one', backend, channelName: 'env-corrupt', allowInsecureTransport: true }))
       .rejects.toThrow(/MLS_STATE_CORRUPTED/);
     // Fail-closed: nothing was repaired, deleted or re-created.
     expect(backend.m).toEqual(before);
@@ -145,7 +145,7 @@ describe('StyxChat + MLS state envelope', () => {
     await backend.set(MLS_STATE_KEY, { ...envelope, openMlsRevision: 'a'.repeat(40) });
 
     const bob = new StyxChat();
-    await expect(bob.init({ password: 'pw', backend, channelName: 'env-revision', allowInsecureTransport: true }))
+    await expect(bob.init({ password: 'fixture passphrase number one', backend, channelName: 'env-revision', allowInsecureTransport: true }))
       .rejects.toThrow(/MLS_STATE_OPENMLS_INCOMPATIBLE/);
   });
 
@@ -156,7 +156,7 @@ describe('StyxChat + MLS state envelope', () => {
     const before = new Map(backend.m);
 
     const bob = new StyxChat();
-    await expect(bob.init({ password: 'pw', backend, channelName: 'env-future', allowInsecureTransport: true }))
+    await expect(bob.init({ password: 'fixture passphrase number one', backend, channelName: 'env-future', allowInsecureTransport: true }))
       .rejects.toThrow(/MLS_STATE_VERSION_UNSUPPORTED/);
     expect(backend.m).toEqual(before);
   });
@@ -165,13 +165,13 @@ describe('StyxChat + MLS state envelope', () => {
     const { backend } = await pairedBobBackend('env-shape');
     await backend.set(MLS_STATE_KEY, 42);
     const bob1 = new StyxChat();
-    await expect(bob1.init({ password: 'pw', backend, channelName: 'env-shape', allowInsecureTransport: true }))
+    await expect(bob1.init({ password: 'fixture passphrase number one', backend, channelName: 'env-shape', allowInsecureTransport: true }))
       .rejects.toThrow(/MLS_STATE_INVALID/);
 
     const { backend: backend2 } = await pairedBobBackend('env-noidpk');
     await backend2.delete('mls:idpk');
     const bob2 = new StyxChat();
-    await expect(bob2.init({ password: 'pw', backend: backend2, channelName: 'env-noidpk', allowInsecureTransport: true }))
+    await expect(bob2.init({ password: 'fixture passphrase number one', backend: backend2, channelName: 'env-noidpk', allowInsecureTransport: true }))
       .rejects.toThrow(/MLS_STATE_INVALID/);
   });
 
@@ -181,7 +181,7 @@ describe('StyxChat + MLS state envelope', () => {
     await backend.set(MLS_MIGRATION_PENDING_KEY, { toVersion: 1 });
     await backend.set(MLS_MIGRATION_BACKUP_KEY, 'AAAA');
     const bob = new StyxChat();
-    await bob.init({ password: 'pw', backend, channelName: 'env-wipe', allowInsecureTransport: true });
+    await bob.init({ password: 'fixture passphrase number one', backend, channelName: 'env-wipe', allowInsecureTransport: true });
     await bob.wipe();
     expect(backend.m.size).toBe(0);
   });

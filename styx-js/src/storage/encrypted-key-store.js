@@ -11,6 +11,53 @@ const PBKDF2_ITERATIONS = 210000; // OWASP 2023 guidance for PBKDF2-SHA256
 const SALT_LENGTH = 16;
 const IV_LENGTH = 12;
 
+export const IDENTITY_PASSWORD_MIN = 15;
+export const IDENTITY_PASSWORD_MAX = 1024;
+
+function policyError() {
+  return Object.assign(new Error('Password must contain 15–1024 Unicode characters'), {
+    code: 'IDENTITY_PASSWORD_POLICY',
+  });
+}
+
+/** Validate input without trimming or changing the password bytes. */
+export function assertIdentityPassword(password, { existing = false } = {}) {
+  // Bound UTF-16 before counting Unicode code points or encoding UTF-8.
+  if (typeof password !== 'string' || password.length > IDENTITY_PASSWORD_MAX * 2
+      || !password.isWellFormed()) throw policyError();
+  const length = Array.from(password).length;
+  if (length > IDENTITY_PASSWORD_MAX || (!existing && (length < IDENTITY_PASSWORD_MIN || !/\S/u.test(password)))) {
+    throw policyError();
+  }
+}
+
+
+/** Validate the bounded historical v1 record before decoding or KDF work. */
+function readIdentityRecord(record) {
+  const invalid = () => Object.assign(new Error('Invalid identity record'), { code: 'IDENTITY_RECORD_INVALID' });
+  if (record === null || typeof record !== 'object' || Array.isArray(record)) throw invalid();
+  const fields = ['v', 'iterations', 'salt', 'iv', 'ct'];
+  const descriptors = Object.getOwnPropertyDescriptors(record);
+  if (Reflect.ownKeys(descriptors).length !== fields.length
+      || fields.some((field) => !descriptors[field] || !Object.hasOwn(descriptors[field], 'value'))) throw invalid();
+  const snapshot = Object.fromEntries(fields.map((field) => [field, descriptors[field].value]));
+  if (snapshot.v !== RECORD_VERSION || !Number.isSafeInteger(snapshot.iterations)
+      || snapshot.iterations !== PBKDF2_ITERATIONS) throw invalid();
+  const decode = (value, min, max) => {
+    if (typeof value !== 'string' || value.length > Math.ceil(max / 3) * 4
+        || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) throw invalid();
+    const bytes = base64ToBytes(value);
+    if (bytes.length < min || bytes.length > max || bytesToBase64(bytes) !== value) throw invalid();
+    return bytes;
+  };
+  return {
+    salt: decode(snapshot.salt, SALT_LENGTH, SALT_LENGTH),
+    iv: decode(snapshot.iv, IV_LENGTH, IV_LENGTH),
+    ciphertext: decode(snapshot.ct, 17, 1040),
+    iterations: snapshot.iterations,
+  };
+}
+
 /**
  * Encrypted, password-protected store for a single identity secret.
  */
@@ -42,6 +89,10 @@ export class EncryptedKeyStore {
    * @throws {Error} if an identity already exists.
    */
   async initialize({ password, secret }) {
+    assertIdentityPassword(password);
+    if (!(secret instanceof Uint8Array) || secret.length < 1 || secret.length > 1024) {
+      throw Object.assign(new Error('Identity secret must contain 1–1024 bytes'), { code: 'IDENTITY_SECRET_INVALID' });
+    }
     if (await this.hasIdentity()) {
       throw new Error('Identity already initialized');
     }
@@ -70,6 +121,7 @@ export class EncryptedKeyStore {
    * @throws {Error} if not initialized or the old password is wrong.
    */
   async changePassword({ oldPassword, newPassword }) {
+    assertIdentityPassword(newPassword);
     const secret = await this.unlock({ password: oldPassword });
     const record = await this._encryptRecord(newPassword, secret);
     await this._backend.set(RECORD_KEY, record);
@@ -94,10 +146,9 @@ export class EncryptedKeyStore {
 
   /** @private */
   async _decryptRecord(password, record) {
-    const salt = base64ToBytes(record.salt);
-    const iv = base64ToBytes(record.iv);
-    const ciphertext = base64ToBytes(record.ct);
-    const key = await this._deriveKey(password, salt, record.iterations);
+    assertIdentityPassword(password, { existing: true });
+    const { salt, iv, ciphertext, iterations } = readIdentityRecord(record);
+    const key = await this._deriveKey(password, salt, iterations);
     let plaintext;
     try {
       plaintext = await crypto.subtle.decrypt(

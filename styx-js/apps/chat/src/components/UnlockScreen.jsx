@@ -3,6 +3,7 @@ import { ShieldCheck, Lock, Warning } from './Icons.jsx';
 import { getStyxChat } from '../lib/styx-adapter.js';
 import { peerNamespace } from '../lib/ns.js';
 import { describeUnlockError } from '../lib/unlock-errors.js';
+import { assertIdentityPassword } from '../../../../src/storage/encrypted-key-store.js';
 
 export default function UnlockScreen({ onUnlock }) {
   const [firstRun, setFirstRun] = useState(null); // null = loading
@@ -26,6 +27,7 @@ export default function UnlockScreen({ onUnlock }) {
     setError(null);
     setBusy(true);
     try {
+      assertIdentityPassword(password, { existing: !firstRun });
       await onUnlock({ password, alias, firstRun });
     } catch (err) {
       // Never show err.message: map the stable code to a safe Italian message
@@ -57,8 +59,13 @@ export default function UnlockScreen({ onUnlock }) {
           </div>
           <p className="unlock-sub" style={{ margin: '0 0 6px', textAlign: 'center' }}>
             {firstRun
-              ? 'Scegli un alias e una password. La password cifra le tue chiavi solo su questo dispositivo — non lascia mai il tuo browser.'
-              : 'Inserisci la password per decifrare le tue chiavi e sbloccare le conversazioni.'}
+              ? 'Scegli un alias e una password di 15–1024 caratteri Unicode. Preferisci una frase unica con parole scelte casualmente: la sola lunghezza non garantisce robustezza.'
+              : 'Inserisci la password originale, anche se breve, per decifrare la chiave d’identità. Le password esistenti non vengono cambiate automaticamente; è consigliato sostituire quelle deboli.'}
+          </p>
+          <p className="unlock-sub" id="password-help">
+            La password protegge soltanto la chiave d’identità con PBKDF2-SHA256 e AES-GCM;
+            messaggi, rubrica e stato delle conversazioni non sono ancora cifrati nello storage locale.
+            Non usare questa demo per dati sensibili. Nessuna cancellazione sicura è garantita.
           </p>
 
           {firstRun && (
@@ -66,7 +73,9 @@ export default function UnlockScreen({ onUnlock }) {
               onChange={(e) => setAlias(e.target.value)} autoFocus aria-label="Alias pubblico" />
           )}
           <input className="field" type="password" placeholder="Password locale" value={password}
-            onChange={(e) => setPassword(e.target.value)} autoFocus={!firstRun} aria-label="Password locale" />
+            onChange={(e) => setPassword(e.target.value)} autoFocus={!firstRun} aria-label="Password locale"
+            maxLength={2048} required={firstRun} aria-describedby="password-help"
+            autoComplete={firstRun ? 'new-password' : 'current-password'} />
 
           {error && (
             <div className="error-box" role="alert">
@@ -82,7 +91,7 @@ export default function UnlockScreen({ onUnlock }) {
             </div>
           )}
 
-          <button className="btn btn-accent" type="submit" disabled={busy || !password || (firstRun && !alias.trim())}>
+          <button className="btn btn-accent" type="submit" disabled={busy || (firstRun && (!password || !alias.trim()))}>
             {busy
               ? <><span className="spinner sm" /> {firstRun ? 'Creazione…' : 'Sblocco…'}</>
               : firstRun ? 'Crea identità' : 'Sblocca'}
@@ -92,9 +101,9 @@ export default function UnlockScreen({ onUnlock }) {
         <div className="claim">
           <Lock size={18} />
           <span>
-            Cifratura end-to-end con <b>forward secrecy</b>: il passato resta illeggibile anche
-            se una chiave viene compromessa. I messaggi viaggiano su relay federati che non
-            possono leggerne il contenuto, ma vedono parte dei metadati di trasporto.
+            La cifratura end-to-end riguarda il trasporto, non la cronologia salvata localmente.
+            La <b>forward secrecy</b> del protocollo non rende illeggibili le copie locali dei messaggi.
+            I relay vedono parte dei metadati di trasporto; questa demo non garantisce anonimato.
           </span>
         </div>
       </div>

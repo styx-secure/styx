@@ -24,7 +24,7 @@ const flush = async () => { for (let i = 0; i < 6; i++) await new Promise((r) =>
 const live = [];
 afterEach(() => { live.splice(0).forEach((c) => c.destroy()); });
 
-async function realPeer({ backend, channelName, alias, password = 'pw' }) {
+async function realPeer({ backend, channelName, alias, password = 'fixture passphrase number one' }) {
   const chat = new StyxChat();
   await chat.init({ password, backend, channelName, alias, allowInsecureTransport: true });
   live.push(chat);
@@ -36,13 +36,13 @@ describe('StyxChat transport selection (A6)', () => {
 
   test('init without relays refuses the unauthenticated transport by default', async () => {
     const chat = new StyxChat();
-    await expect(chat.init({ password: 'pw', backend: memBackend(), channelName: 'a6-1' }))
+    await expect(chat.init({ password: 'fixture passphrase number one', backend: memBackend(), channelName: 'a6-1' }))
       .rejects.toThrow(/no authenticated transport/i);
   });
 
   test('init without relays works when the caller explicitly opts in (dev)', async () => {
     const chat = new StyxChat();
-    await chat.init({ password: 'pw', backend: memBackend(), channelName: 'a6-2', allowInsecureTransport: true });
+    await chat.init({ password: 'fixture passphrase number one', backend: memBackend(), channelName: 'a6-2', allowInsecureTransport: true });
     live.push(chat);
     expect(chat.me.pubkey).toMatch(/^[0-9a-f]{64}$/);
   });
@@ -72,7 +72,7 @@ describe('StyxChat assembly (real identity + MLS + BroadcastChannel)', () => {
 
   test('wrong password on re-init throws', async () => {
     const backend = memBackend();
-    (await realPeer({ backend, channelName: 'asm-3', password: 'right' })).destroy();
+    (await realPeer({ backend, channelName: 'asm-3', password: 'right unique passphrase' })).destroy();
     const chat = new StyxChat();
     await expect(chat.init({ password: 'wrong', backend, channelName: 'asm-3', allowInsecureTransport: true }))
       .rejects.toThrow('Invalid password');
@@ -110,7 +110,7 @@ describe('StyxChat assembly (real identity + MLS + BroadcastChannel)', () => {
     // A reloads BEFORE the peer accepts the invite.
     a.destroy();
     a = new StyxChat();
-    await a.init({ password: 'pw', backend: aBackend, channelName: ch, allowInsecureTransport: true });
+    await a.init({ password: 'fixture passphrase number one', backend: aBackend, channelName: ch, allowInsecureTransport: true });
     live.push(a);
 
     // B accepts A's invite → sends the Welcome to A, who must be able to join.
@@ -148,7 +148,7 @@ describe('StyxChat assembly (real identity + MLS + BroadcastChannel)', () => {
     // A reloads; the burned nonce must not come back.
     a.destroy();
     a = new StyxChat();
-    await a.init({ password: 'pw', backend: aBackend, channelName: ch, allowInsecureTransport: true });
+    await a.init({ password: 'fixture passphrase number one', backend: aBackend, channelName: ch, allowInsecureTransport: true });
     live.push(a);
 
     const mallory = await realPeer({ backend: memBackend(), channelName: ch, alias: 'M' });
@@ -176,7 +176,7 @@ describe('StyxChat assembly (real identity + MLS + BroadcastChannel)', () => {
     // Reload Bob: tear down and re-create from the SAME backend + password.
     bob.destroy();
     bob = new StyxChat();
-    await bob.init({ password: 'pw', backend: bobBackend, channelName: ch, allowInsecureTransport: true });
+    await bob.init({ password: 'fixture passphrase number one', backend: bobBackend, channelName: ch, allowInsecureTransport: true });
     live.push(bob);
 
     // Same identity, contact restored, session reloaded.

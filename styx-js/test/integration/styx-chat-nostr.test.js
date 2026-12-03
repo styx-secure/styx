@@ -59,7 +59,7 @@ afterEach(() => { live.splice(0).forEach((c) => c.destroy()); });
 
 async function realPeer(alias) {
   const chat = new StyxChat();
-  await chat.init({ password: 'pw', backend: memBackend(), relays: [RELAY], alias });
+  await chat.init({ password: 'test passphrase for new identity', backend: memBackend(), relays: [RELAY], alias });
   live.push(chat);
   return chat;
 }
