@@ -23,9 +23,21 @@ function policyError() {
 /** Validate input without trimming or changing the password bytes. */
 export function assertIdentityPassword(password, { existing = false } = {}) {
   // Bound UTF-16 before counting Unicode code points or encoding UTF-8.
-  if (typeof password !== 'string' || password.length > IDENTITY_PASSWORD_MAX * 2
-      || !password.isWellFormed()) throw policyError();
-  const length = Array.from(password).length;
+  if (typeof password !== 'string' || password.length > IDENTITY_PASSWORD_MAX * 2) throw policyError();
+  // Count scalar values and reject lone surrogates on every supported runtime,
+  // including Node 18 where String.prototype.isWellFormed is unavailable.
+  let length = 0;
+  for (let index = 0; index < password.length; index += 1) {
+    const unit = password.charCodeAt(index);
+    if (unit >= 0xd800 && unit <= 0xdbff) {
+      index += 1;
+      const low = password.charCodeAt(index);
+      if (!(low >= 0xdc00 && low <= 0xdfff)) throw policyError();
+    } else if (unit >= 0xdc00 && unit <= 0xdfff) {
+      throw policyError();
+    }
+    length += 1;
+  }
   if (length > IDENTITY_PASSWORD_MAX || (!existing && (length < IDENTITY_PASSWORD_MIN || !/\S/u.test(password)))) {
     throw policyError();
   }

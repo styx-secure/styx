@@ -31,6 +31,33 @@ describe('EncryptedKeyStore', () => {
     expect(await store.hasIdentity()).toBe(false);
   });
 
+  test.each(['initialize', 'unlock legacy', 'changePassword'])(
+    'supports %s without String.prototype.isWellFormed', async (operation) => {
+      const secret = new Uint8Array([7]);
+      const password = '😀'.repeat(15);
+      if (operation !== 'initialize') {
+        await store._backend.set('styx:identity', await store._encryptRecord('pw', secret));
+      }
+      const descriptor = Object.getOwnPropertyDescriptor(String.prototype, 'isWellFormed');
+      delete String.prototype.isWellFormed;
+      try {
+        if (operation === 'initialize') {
+          await store.initialize({ password, secret });
+        } else if (operation === 'changePassword') {
+          await store.changePassword({ oldPassword: 'pw', newPassword: password });
+        }
+        expect(await store.unlock({ password: operation === 'unlock legacy' ? 'pw' : password }))
+          .toEqual(secret);
+        for (const invalid of ['\ud800', '\udc00', 'a\ud800b', '\udc00\ud800']) {
+          expect(() => assertIdentityPassword(invalid, { existing: true }))
+            .toThrow(expect.objectContaining({ code: 'IDENTITY_PASSWORD_POLICY' }));
+        }
+      } finally {
+        if (descriptor) Object.defineProperty(String.prototype, 'isWellFormed', descriptor);
+      }
+    },
+  );
+
   test('untrusted iterations reject before WebCrypto derivation', async () => {
     await store.initialize({ password: 'a unique long passphrase', secret: new Uint8Array([1]) });
     const record = await store._backend.get('styx:identity');
