@@ -199,7 +199,7 @@ await styx.initialize();
 final qr = styx.generatePairingQr();
 // ... show QR to peer, scan theirs ...
 
-// 4. Send a transaction
+// 4. Append a local transaction event; no peer delivery
 await styx.sendTransaction(
   Uint8List.fromList(utf8.encode('{"amount": 42.50, "desc": "Cena"}')),
 );
@@ -207,7 +207,7 @@ await styx.sendTransaction(
 // 5. Read history
 final history = await styx.getHistory();
 
-// 6. Logical pruning (not proof of legal compliance or physical erasure)
+// 6. Construct a local request only; no append, delivery or payload removal
 await styx.requestPrune(targetEventId: history.last.eventId);
 
 // 7. Backup identity (Shamir 2-of-3)

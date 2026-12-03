@@ -152,7 +152,7 @@ if (result.isValid) {
 
 ### 3.2 Remote Pairing via Mnemonic
 
-**Scenario:** Two users are not physically co-located. They share a BIP-39 mnemonic out-of-band (e.g., by phone) and complete SPAKE2 key exchange with Double Check verification.
+**Scenario:** Historical local mnemonic helpers, distinct from MLS chat invitations. The facade does not perform SPAKE2 message exchange: the application must separately orchestrate `RemotePairingService` messages over its own channel and exchange peer keys. Matching display codes or a local `ready` state do not establish complete peer authentication or operational connectivity.
 
 **Prerequisites:** Both devices have initialized `SovereignLedger` in `unpaired` state.
 
@@ -166,8 +166,8 @@ final mnemonic = await ledgerA.startRemotePairing();
 // User enters the mnemonic received from Device A
 await ledgerB.startRemotePairing(existingMnemonic: mnemonic);
 
-// Both devices derive SPAKE2 session from the mnemonic.
-// After SPAKE2 completes, both get a 6-digit Double Check code.
+// The facade calls above only generate or validate a local mnemonic.
+// Separate application-managed service exchange is needed before a display code.
 
 // === Both devices ===
 final code = await ledger.getDoubleCheckCode();
@@ -277,9 +277,9 @@ await ledger.requestPrune(
 - The separate explicit `PruneProtocol.executeBilateralPrune` and `executeUnilateralPrune` methods perform local logical payload removal through `EventDao`, retaining the stored hash field, not complete chain verifiability.
 - `gdprArticle17` is only a request reason label, not a unilateral execution selector or evidence of legal compliance or erasure of other copies.
 
-### 3.6 Automatic Retention Policy
+### 3.6 Retention Eligibility on Request
 
-**Scenario:** Automatically identify events that exceed a time-based retention period.
+**Scenario:** Identify expired events on explicit request. The loop below only constructs request events; it does not append, deliver or execute them or remove stored payloads.
 
 ```dart
 final ledger = SovereignLedger(
@@ -375,17 +375,17 @@ await restoredLedger.restoreIdentity(
 await ledger.setPrivacyProfile(PrivacyProfile.private);
 
 // Three profiles available:
-// - balanced:  Real pushes only. Zero extra battery. Push provider sees timing.
+// - balanced:  Dummy payloads are ignored; no battery or metadata qualification.
 // - private:   The client discards dummy payloads locally.
 //              No traffic-pattern or metadata-privacy guarantee.
 // - paranoid:  Dummy payloads invoke the relay-connection callback.
 //              No traffic-pattern masking or battery qualification.
 
-// The push handler automatically routes:
-// - Real push   → wake up, download events, process outbox
+// When explicitly called with push data, the handler invokes injected callbacks:
+// - Real push   → wake-up callback; delivery/sync depends on external wiring
 // - Dummy push  → (balanced) ignore
 //                  (private) wake and drop silently
-//                  (paranoid) wake and connect to relay
+//                  (paranoid) invoke relay callback, not a confirmed connection
 ```
 
 **Notes:**
@@ -653,7 +653,7 @@ Future<void> requestPrune({
 
 ##### `setRetentionPolicy({required Duration period, required List<EventType> types})`
 
-> Configures automatic retention policy.
+> Stores a policy used by `getExpiredEvents()` to identify expired events. It does not automatically remove payloads.
 
 ```dart
 Future<void> setRetentionPolicy({
@@ -761,7 +761,7 @@ LedgerConfig({
 | emailConfig | `EmailConfig?` | No | `null` | Email fallback transport config |
 | pushBridgeUrl | `String?` | No | `null` | Push bridge server URL |
 | privacyProfile | `PrivacyProfile` | No | `balanced` | Push notification privacy profile |
-| retentionPeriod | `Duration?` | No | `null` | Auto-pruning retention period |
+| retentionPeriod | `Duration?` | No | `null` | Period for identifying expired events, not automatic pruning |
 | retentionTypes | `List<EventType>` | No | `[]` | Event types subject to retention |
 | enableTor | `bool` | No | `false` | Unsupported: `true` makes initialization fail closed with `UnsupportedError`; SOCKS5 routing is not implemented |
 | torTimeout | `Duration` | No | 120s | Tor bootstrap timeout |
@@ -816,7 +816,7 @@ enum StyxState {
 | `uninitialized` | Library not yet initialized |
 | `initializing` | Initialization in progress |
 | `unpaired` | Identity ready, no peer paired |
-| `ready` | Fully operational, peer paired |
+| `ready` | Local facade state; not proof of complete peer authentication, transport readiness or synchronization |
 | `degraded` | Operational with reduced transport (e.g., relay down) |
 | `pairing` | Pairing protocol in progress |
 | `migrating` | Device migration in progress |
@@ -1047,7 +1047,7 @@ String normalize(String input)
 
 ### `RemotePairingService`
 
-> Manages the full remote pairing flow: mnemonic → SPAKE2 → Double Check → trust store.
+> Local mnemonic, SPAKE2 and display-code reference helpers. The caller orchestrates service-message transport and peer-key exchange; completion does not establish a qualified complete authentication flow.
 
 #### Constructor
 
@@ -1391,7 +1391,7 @@ enum ReKeyState { idle, blessingCreated, blessingSent, peerUpdated, completed }
 
 ### `KeyMigrationService`
 
-> Orchestrates the full device migration flow across old device, new device, and peer.
+> Local state and blessing-event reference helpers, not orchestration of device migration. The caller handles delivery; no remote acknowledgment or history synchronization is provided.
 
 #### Constructor
 
@@ -3727,13 +3727,13 @@ PushHandler({
 | profile | `PrivacyProfile` | Active profile |
 | realCount | `int` | Real wake-ups processed |
 | dummyCount | `int` | Dummy notifications detected |
-| connectCount | `int` | Total relay connections (real + paranoid dummy) |
+| connectCount | `int` | Relay-callback invocations attempted (real + paranoid dummy), not confirmed connections |
 
 #### Methods
 
 ##### `handleMessage(Map<String, dynamic> data)`
 
-> Routes a push notification based on profile. Balanced: ignore dummies. Private: drop dummies silently. Paranoid: connect to relay even for dummies.
+> Processes supplied push data by profile. Balanced and Private discard dummies; Paranoid invokes an injected relay callback for dummies too. Callback invocation/counters do not establish a successful relay connection or metadata privacy.
 
 ```dart
 Future<void> handleMessage(Map<String, dynamic> data)
@@ -4089,7 +4089,7 @@ The scheduler scaffold runs with a **1-second ticker** and samples delays using 
 | **Peer role** | `'A'` or `'B'`, assigned by lexicographic ordering of public keys at pairing |
 | **Pruning** | Logical payload removal with retained hashes, not full verifiability, legal compliance or erasure of other copies |
 | **Push Bridge** | Legacy Go scaffold with memory registrations and logging-only supplied wiring; distinct from the stateful Node/Web Push companion |
-| **Retention policy** | Time-based rule for automatic pruning of specific event types |
+| **Retention policy** | Time-based rule for identifying expired events of selected types, without automatic payload removal |
 | **SPAKE2** | Password-Authenticated Key Exchange on P-256, used in remote pairing |
 | **Shamir SSS** | Shamir's Secret Sharing — splits a secret into N shares, any K reconstruct |
 | **SOCKS5** | Proxy protocol; Tor/SOCKS5 routing is unavailable in the current SDK |

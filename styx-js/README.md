@@ -69,6 +69,8 @@ await ledger.initialize();
 
 ## Pairing
 
+These are historical `SovereignLedger` reference surfaces, not `StyxChat` MLS invitations or a qualified complete peer-authentication flow. The facade's `startRemotePairing` only generates or validates a local mnemonic. The application must separately orchestrate `RemotePairingService` message exchange over its own channel and peer-key exchange; a local `ready` state is not proof of complete peer authentication or operational connectivity.
+
 ### QR (local)
 
 ```js
@@ -194,7 +196,7 @@ npm run test:webrtc:manual  # Manual WebRTC test page (http://localhost:3456)
 | **Ledger** (8 files) | 82 | Jest | Events, vector clocks, HLC, event factory, chain validation, fork/merge, pruning |
 | **Storage** | 24 | Jest | All 4 memory stores (ledger, peer, outbox, key) |
 | **Transport** (2 files) | 43 | Jest | TransportMessage, failover, outbox worker, NostrTransport, RelayPool (mock) |
-| **Pairing** | 18 | Jest | TrustStore, QR pairing, remote pairing full flow |
+| **Pairing** | 18 | Jest | Historical TrustStore, QR and local remote-pairing helper coverage; not a qualified complete peer-authentication flow |
 | **Facade** | 20 | Jest | SovereignLedger lifecycle, events, history, backup, pruning |
 | **Utils** | 30 | Jest | Hex, base64, concat, constant-time compare, EventEmitter |
 | **E2E Integration** | 5 | Jest | Two-peer flow, Shamir backup, chain validation, identity persistence |

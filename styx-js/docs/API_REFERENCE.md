@@ -172,7 +172,7 @@ if (result.isValid) {
 
 ### 3.2 Remote Pairing via Mnemonic
 
-**Scenario:** Two users are not physically co-located. They share a BIP-39 mnemonic out-of-band (e.g., by phone) and complete SPAKE2 key exchange with Double Check verification.
+**Scenario:** Historical local mnemonic helpers, distinct from MLS chat invitations. The facade does not perform SPAKE2 message exchange: the application must separately orchestrate `RemotePairingService` messages over its own channel and exchange peer keys. Matching display codes or a local `ready` state do not establish complete peer authentication or operational connectivity.
 
 ```js
 // === Device A (initiator) ===
@@ -183,8 +183,8 @@ const mnemonic = await ledgerA.startRemotePairing();
 // === Device B (responder) ===
 await ledgerB.startRemotePairing(mnemonic);
 
-// Both devices derive SPAKE2 session from the mnemonic.
-// After SPAKE2 completes, both get a 6-digit Double Check code.
+// The facade calls above only generate or validate a local mnemonic.
+// Separate application-managed service exchange is needed before a display code.
 
 // === Both devices ===
 const code = await ledger.getDoubleCheckCode();
@@ -512,7 +512,7 @@ new SovereignLedger({ config, ledgerStore, peerStore, keyStore, outboxStore })
 | config | `LedgerConfig` | No | `new LedgerConfig()` | Ledger configuration (relays, privacy, retention) |
 | ledgerStore | `LedgerStore` | Yes | -- | Persistence layer for the event chain |
 | peerStore | `PeerStore` | Yes | -- | Persistence layer for peer trust data |
-| keyStore | `SecureKeyStore` | Yes | -- | Secure storage for private keys |
+| keyStore | `SecureKeyStore` | Yes | -- | Key-storage reference interface, not an at-rest confidentiality guarantee |
 | outboxStore | `OutboxStore` | Yes | -- | Persistence for the outbound message queue |
 
 #### Properties
@@ -720,7 +720,7 @@ outbox or transport entry is produced, and no stored payload is replaced.
 
 ##### `setRetentionPolicy({ periodMs, types })`
 
-> Configures automatic retention policy.
+> Stores a policy used by `getExpiredEvents()` to identify expired events. No automatic payload removal occurs; JavaScript v1 pruning is disabled.
 
 ```js
 await ledger.setRetentionPolicy({ periodMs, types }): Promise<void>
@@ -3069,7 +3069,7 @@ All methods are `async` and throw `Error('Not implemented')` by default.
 
 ### `SecureKeyStore` (abstract)
 
-> Abstract interface for secure key storage.
+> Abstract key-storage reference interface. Its name does not establish at-rest confidentiality or qualified custody.
 
 #### Methods
 
@@ -3142,7 +3142,7 @@ Implements all `OutboxStore` methods. On `markFailed`, applies exponential backo
 
 ### `MemoryKeyStore`
 
-> In-memory secure key store. Extends `SecureKeyStore`.
+> Reference key store backed by an in-memory `Map`. Extends `SecureKeyStore` without an at-rest protection guarantee.
 
 #### Constructor
 
@@ -3987,7 +3987,7 @@ await qrService.completePairing(peerPublicKey, peerAlias): Promise<void>
 
 ### `RemotePairingService`
 
-> Remote pairing service: mnemonic -> SPAKE2 -> Double Check -> trust store.
+> Local mnemonic, SPAKE2 and display-code reference helpers. The caller orchestrates service-message transport and peer-key exchange; completion does not establish a qualified complete authentication flow.
 
 #### Constructor
 
@@ -4239,12 +4239,12 @@ console.log('Shares:', shares.map(s => s.serialize()));
 | **Double Check** | A 6-digit display-code helper derived from the SPAKE2 session key for verbal comparison in the legacy remote-pairing reference; matching codes alone do not establish complete peer authentication. |
 | **Ed25519** | An elliptic curve digital signature algorithm using the Edwards curve Curve25519. Produces 32-byte public keys and 64-byte signatures. |
 | **EventType** | Category of a ledger event: `transaction`, `message`, `sos`, `config`, `rekey`, `merge`, `pruneRequest`, `pruneAck`. |
-| **Fork** | When two peers create events concurrently from the same chain head, producing divergent branches. Resolved by deterministic merge. |
+| **Fork** | Divergent branches from the same chain head. Deterministic ordering is a separate reference helper, not automatic peer convergence. |
 | **GF(256)** | Galois Field with 256 elements. The finite field used by Shamir's Secret Sharing for byte-level polynomial arithmetic. |
 | **Genesis Event** | The first event in the hash chain. Has `previousHash: null` and `VectorClock(0, 0)`. Type is `config`. |
 | **HKDF** | HMAC-based Key Derivation Function (RFC 5869). Extracts and expands key material from a shared secret. |
 | **HLC** | Hybrid Logical Clock. Combines wall-clock time with a logical counter and node ID to provide monotonic, globally-unique timestamps. |
-| **Merge Event** | A special event (`type: 'merge'`) appended to linearize forked branches. Contains hashes of both branch tips and the common ancestor. |
+| **Merge Event** | A reference event structure (`type: 'merge'`) describing branch tips and an ancestor; the facade does not orchestrate automatic fork resolution or peer synchronization. |
 | **Mnemonic** | A sequence of BIP-39 words used for remote pairing. Default length is 6 words. Converted to SPAKE2 password via UTF-8 encoding. |
 | **NIP-01** | Nostr Implementation Possibility 01. The basic protocol for Nostr events: id (SHA-256), pubkey, created_at, kind, tags, content, sig (schnorr). |
 | **Node ID** | First 8 hex characters of a peer's Ed25519 public key. Used as the HLC node identifier. |
@@ -4252,7 +4252,7 @@ console.log('Shares:', shares.map(s => s.serialize()));
 | **P-256** | NIST P-256 elliptic curve (also called secp256r1 or prime256v1). Used for SPAKE2 in Styx. |
 | **Peer Role** | `A` or `B`, determined by lexicographic ordering of Ed25519 public keys. The peer with the smaller key is `A`. Affects vector clock increment and directional key assignment. |
 | **Pruning** | JavaScript v1 pruning is disabled fail-closed because payload replacement cannot preserve full verifiability. Existing v1 records remain readable but already-pruned payloads cannot be reconstructed or fully verified. |
-| **REKEY** | The process of migrating identity to a new device. The old device signs a "blessing" event containing the new public key. |
+| **REKEY** | A local reference blessing event containing a new public key, not operational migration or history transfer. Incoming REKEY admission is disabled in JavaScript v1. |
 | **schnorr** | Schnorr signature scheme over secp256k1. Used for NIP-01 Nostr event signing (distinct from Ed25519 used for Styx events). |
 | **secp256k1** | The elliptic curve used by Bitcoin and Nostr. Styx derives a secp256k1 keypair from Ed25519 keys via HKDF for Nostr compatibility. |
 | **Shamir's Secret Sharing** | A (t, n) threshold secret sharing scheme. A secret is split into n shares such that any t shares can reconstruct it, but t-1 shares reveal nothing. |

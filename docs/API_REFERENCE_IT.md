@@ -154,7 +154,7 @@ if (result.isValid) {
 
 ### 3.2 Pairing Remoto tramite Mnemonica
 
-**Scenario:** Due utenti non si trovano fisicamente nello stesso luogo. Condividono una mnemonica BIP-39 fuori banda (ad es. per telefono) e completano lo scambio di chiavi SPAKE2 con verifica Double Check.
+**Scenario:** Helper locali storici per mnemonica, distinti dagli inviti chat MLS. La facciata non scambia messaggi SPAKE2: l'applicazione deve orchestrare separatamente i messaggi di `RemotePairingService` sul proprio canale e lo scambio delle chiavi peer. Codici visualizzati corrispondenti o stato locale `ready` non attestano autenticazione completa del peer o connettività operativa.
 
 **Prerequisiti:** Entrambi i dispositivi hanno inizializzato `SovereignLedger` nello stato `unpaired`.
 
@@ -168,8 +168,8 @@ final mnemonic = await ledgerA.startRemotePairing();
 // User enters the mnemonic received from Device A
 await ledgerB.startRemotePairing(existingMnemonic: mnemonic);
 
-// Both devices derive SPAKE2 session from the mnemonic.
-// After SPAKE2 completes, both get a 6-digit Double Check code.
+// The facade calls above only generate or validate a local mnemonic.
+// Separate application-managed service exchange is needed before a display code.
 
 // === Both devices ===
 final code = await ledger.getDoubleCheckCode();
@@ -279,9 +279,9 @@ await ledger.requestPrune(
 - I metodi espliciti separati `PruneProtocol.executeBilateralPrune` e `executeUnilateralPrune` effettuano la rimozione logica locale del payload tramite `EventDao`, conservando il campo hash, non la verificabilità completa della catena.
 - `gdprArticle17` è soltanto un'etichetta del motivo della richiesta, non un selettore di esecuzione unilaterale né prova di conformità legale o cancellazione delle altre copie.
 
-### 3.6 Policy di Retention Automatica
+### 3.6 Idoneità alla Retention su Richiesta
 
-**Scenario:** Identificare automaticamente gli eventi che superano un periodo di retention temporale.
+**Scenario:** Identificare gli eventi scaduti su richiesta esplicita. Il ciclo sotto costruisce soltanto eventi di richiesta; non li aggiunge, consegna o esegue e non rimuove i payload conservati.
 
 ```dart
 final ledger = SovereignLedger(
@@ -377,17 +377,17 @@ await restoredLedger.restoreIdentity(
 await ledger.setPrivacyProfile(PrivacyProfile.private);
 
 // Three profiles available:
-// - balanced:  Real pushes only. Zero extra battery. Push provider sees timing.
+// - balanced:  Dummy payloads are ignored; no battery or metadata qualification.
 // - private:   The client discards dummy payloads locally.
 //              No traffic-pattern or metadata-privacy guarantee.
 // - paranoid:  Dummy payloads invoke the relay-connection callback.
 //              No traffic-pattern masking or battery qualification.
 
-// The push handler automatically routes:
-// - Real push   → wake up, download events, process outbox
+// When explicitly called with push data, the handler invokes injected callbacks:
+// - Real push   → wake-up callback; delivery/sync depends on external wiring
 // - Dummy push  → (balanced) ignore
 //                  (private) wake and drop silently
-//                  (paranoid) wake and connect to relay
+//                  (paranoid) invoke relay callback, not a confirmed connection
 ```
 
 **Note:**
@@ -655,7 +655,7 @@ Future<void> requestPrune({
 
 ##### `setRetentionPolicy({required Duration period, required List<EventType> types})`
 
-> Configura la policy di retention automatica.
+> Memorizza una policy usata da `getExpiredEvents()` per identificare gli eventi scaduti. Non rimuove automaticamente i payload.
 
 ```dart
 Future<void> setRetentionPolicy({
@@ -763,7 +763,7 @@ LedgerConfig({
 | emailConfig | `EmailConfig?` | No | `null` | Configurazione trasporto email di fallback |
 | pushBridgeUrl | `String?` | No | `null` | URL del server push bridge |
 | privacyProfile | `PrivacyProfile` | No | `balanced` | Profilo di privacy per le notifiche push |
-| retentionPeriod | `Duration?` | No | `null` | Periodo di retention per l'auto-pruning |
+| retentionPeriod | `Duration?` | No | `null` | Periodo per identificare gli eventi scaduti, non pruning automatico |
 | retentionTypes | `List<EventType>` | No | `[]` | Tipi di evento soggetti a retention |
 | enableTor | `bool` | No | `false` | Non supportato: `true` rifiuta l’inizializzazione con `UnsupportedError`; l’instradamento SOCKS5 non è implementato |
 | torTimeout | `Duration` | No | 120s | Timeout di bootstrap Tor |
@@ -818,7 +818,7 @@ enum StyxState {
 | `uninitialized` | Libreria non ancora inizializzata |
 | `initializing` | Inizializzazione in corso |
 | `unpaired` | Identità pronta, nessun peer accoppiato |
-| `ready` | Pienamente operativo, peer accoppiato |
+| `ready` | Stato locale della facciata; non prova di autenticazione completa del peer, disponibilità del trasporto o sincronizzazione |
 | `degraded` | Operativo con trasporto ridotto (ad es. relay non raggiungibile) |
 | `pairing` | Protocollo di pairing in corso |
 | `migrating` | Migrazione dispositivo in corso |
@@ -1049,7 +1049,7 @@ String normalize(String input)
 
 ### `RemotePairingService`
 
-> Gestisce il flusso completo di pairing remoto: mnemonica → SPAKE2 → Double Check → trust store.
+> Helper locali di riferimento per mnemonica, SPAKE2 e codice visualizzato. Il chiamante orchestra trasporto dei messaggi del servizio e scambio delle chiavi peer; il completamento non attesta un flusso qualificato di autenticazione completa.
 
 #### Costruttore
 
@@ -1393,7 +1393,7 @@ enum ReKeyState { idle, blessingCreated, blessingSent, peerUpdated, completed }
 
 ### `KeyMigrationService`
 
-> Orchestratore del flusso completo di migrazione dispositivo tra vecchio dispositivo, nuovo dispositivo e peer.
+> Helper locali di riferimento per stato ed evento di blessing, non orchestrazione della migrazione del dispositivo. Il chiamante gestisce la consegna; non sono forniti conferma remota o sincronizzazione dello storico.
 
 #### Costruttore
 
@@ -3729,13 +3729,13 @@ PushHandler({
 | profile | `PrivacyProfile` | Profilo attivo |
 | realCount | `int` | Risvegli reali elaborati |
 | dummyCount | `int` | Notifiche dummy rilevate |
-| connectCount | `int` | Connessioni totali ai relay (reali + dummy paranoid) |
+| connectCount | `int` | Tentativi di invocazione della callback relay (reali + dummy paranoid), non connessioni confermate |
 
 #### Metodi
 
 ##### `handleMessage(Map<String, dynamic> data)`
 
-> Instrada una notifica push in base al profilo. Balanced: ignora i dummy. Private: scarta i dummy silenziosamente. Paranoid: si connette al relay anche per i dummy.
+> Elabora i dati push forniti in base al profilo. Balanced e Private scartano i dummy; Paranoid invoca anche per i dummy una callback relay iniettata. Invocazione e contatori non attestano connessione relay riuscita o riservatezza dei metadati.
 
 ```dart
 Future<void> handleMessage(Map<String, dynamic> data)
@@ -4091,7 +4091,7 @@ Lo scaffold dello scheduler usa un **ticker di 1 secondo** e campiona ritardi in
 | **Ruolo del peer** | `'A'` o `'B'`, assegnato tramite ordinamento lessicografico delle chiavi pubbliche al pairing |
 | **Pruning** | Rimozione logica del payload con hash conservati, non verificabilità completa, conformità legale o cancellazione delle altre copie |
 | **Push Bridge** | Scaffold Go storico con registrazioni in memoria e wiring fornito solo di logging; distinto dal companion Node/Web Push con stato |
-| **Policy di retention** | Regola temporale per il pruning automatico di specifici tipi di evento |
+| **Policy di retention** | Regola temporale per identificare gli eventi scaduti dei tipi selezionati, senza rimozione automatica dei payload |
 | **SPAKE2** | Scambio di chiavi autenticato tramite password su P-256, usato nel pairing remoto |
 | **Shamir SSS** | Schema di condivisione del segreto di Shamir — suddivide un segreto in N share, qualsiasi K lo ricostruisce |
 | **SOCKS5** | Protocollo proxy; l'instradamento Tor/SOCKS5 è indisponibile nell'SDK corrente |

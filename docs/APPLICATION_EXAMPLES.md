@@ -101,7 +101,7 @@ class PrivateMessenger {
     );
   }
 
-  /// Ascolta i messaggi in arrivo dal peer.
+  /// Ascolta una superficie di eventi locale, non cablata automaticamente al trasporto.
   void onMessageReceived(void Function(Map<String, dynamic>) callback) {
     _ledger.eventStream.remoteEvents.listen((event) {
       if (event.eventType == EventType.message && !event.isPruned) {
@@ -236,7 +236,7 @@ class WhistleblowerApp {
     );
   }
 
-  /// Segnalazione SOS: pericolo immediato sul posto di lavoro.
+  /// Crea un evento SOS locale; nessun servizio di emergenza o recapito attestato.
   Future<void> sendUrgentAlert({
     required String description,
     required double lat,
@@ -470,7 +470,7 @@ class ClinicalDiaryApp {
 - La facciata crea eventi locali; non replica automaticamente lo storico né elimina i punti di fallimento
 - Le firme Ed25519 non attestano da sole l'identità umana di chi presenta un documento
 - Il vector clock fornisce ordinamento causale preciso anche senza server di timestamp centralizzato
-- Nessun costo per notarizzazione (a differenza delle soluzioni blockchain)
+- Nessun costo di transazione per registrare localmente l'hash; l'operazione non costituisce notarizzazione o data certa
 
 **Tipi di evento usati:** `transaction`, `message`
 
@@ -495,7 +495,7 @@ class DigitalNotaryApp {
     await _ledger.initialize();
   }
 
-  /// Notarizza un file calcolandone l'hash e registrandolo sul ledger.
+  /// Registra localmente l'hash di un file; nessuna notarizzazione o data certa.
   Future<void> notarizeDocument({
     required Uint8List fileBytes,
     required String fileName,
@@ -517,7 +517,7 @@ class DigitalNotaryApp {
     );
   }
 
-  /// Verifica se un file corrisponde a una notarizzazione esistente.
+  /// Confronta l'hash di un file con un evento locale esistente.
   Future<Map<String, dynamic>?> verifyDocument(Uint8List fileBytes) async {
     final fileHash = sha256.convert(fileBytes).toString();
     final events = await _ledger.getHistory();
@@ -537,7 +537,7 @@ class DigitalNotaryApp {
     return null;
   }
 
-  /// Aggiunge un commento o annotazione a una notarizzazione.
+  /// Aggiunge un'annotazione locale a un evento di riferimento.
   Future<void> annotateNotarization({
     required String notarizationEventId,
     required String annotation,
@@ -558,7 +558,7 @@ class DigitalNotaryApp {
     return error == null;
   }
 
-  /// Elenco di tutte le notarizzazioni con metadati.
+  /// Elenca gli eventi locali di riferimento con metadati.
   Future<List<Map<String, dynamic>>> listNotarizations() async {
     final events = await _ledger.getHistory();
     return events
@@ -937,7 +937,7 @@ class AccountabilityApp {
     return streak;
   }
 
-  /// Pulizia consensuale dopo il raggiungimento dell'obiettivo.
+  /// Costruisce richieste locali, senza append, consegna o cancellazione nello store.
   Future<void> cleanupAfterGoalReached() async {
     final events = await _ledger.getHistory();
     for (final event in events) {
@@ -1094,9 +1094,9 @@ class DigitalEstateApp {
 ```
 
 **Scenari chiave:**
-- **Decesso del titolare:** Il fiduciario nota che il check-in è scaduto. Due dei tre eredi uniscono le loro share Shamir (soglia 2/3) per ricostruire la chiave privata e accedere all'inventario completo.
-- **Falso allarme:** Il titolare era semplicemente in vacanza. Esegue il check-in al ritorno e la catena registra la continuità di presenza.
-- **Cambio fiduciario:** Il titolare usa il re-keying (`blessNewDevice`) per trasferire formalmente la gestione a un nuovo fiduciario, con blessing dal dispositivo originale.
+- **Decesso del titolare:** Share Shamir valide possono ricostruire soltanto la chiave privata locale, non l'inventario patrimoniale o lo storico. Disponibilità e custodia dei dati richiedono gestione separata; nessun flusso successorio qualificato è attestato.
+- **Falso allarme:** Un check-in registra soltanto un evento locale, non una prova di presenza fisica, stato di salute o continuità reale.
+- **Cambio fiduciario:** `blessNewDevice` costruisce un evento di riferimento in memoria, senza append, consegna, migrazione dello storico o trasferimento formale di ruolo o gestione.
 
 ---
 
@@ -1371,8 +1371,8 @@ class CaregiverApp {
 **Scenari chiave:**
 - **Caduta dell'anziano:** Lo schema descrive un evento SOS, non un servizio di emergenza qualificato; le push non attestano riservatezza completa dei dati o dei metadati.
 - **Verifica delle cure:** `validateChain()` è un'operazione di riferimento, non una garanzia completa di autenticità, completezza o inalterabilità delle cure registrate.
-- **Cambio telefono dell'anziano:** Il protocollo di re-keying consente la migrazione dell'identità al nuovo dispositivo tramite blessing dal vecchio.
-- **Anziano incapacitato:** Due familiari combinano le loro share Shamir per accedere al registro clinico e informare il medico curante.
+- **Cambio telefono dell'anziano:** `blessNewDevice` costruisce un evento locale di riferimento; non effettua migrazione operativa, consegna o sincronizzazione dello storico al nuovo dispositivo.
+- **Anziano incapacitato:** Share Shamir valide ricostruiscono soltanto la chiave privata locale, non il registro clinico. Disponibilità e custodia del diario richiedono gestione separata; non è un flusso qualificato di emergenza medica.
 
 ---
 
