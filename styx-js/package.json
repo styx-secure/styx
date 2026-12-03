@@ -20,8 +20,7 @@
     "test:webrtc": "npx playwright test",
     "test:webrtc:manual": "node test/webrtc/manual/server.js",
     "lint": "eslint src/",
-    "build": "rollup -c",
-    "build:fidesvox": "rollup -c rollup.fidesvox.js"
+    "build": "rollup -c"
   },
   "dependencies": {
     "@noble/ciphers": "^1.0.0",
