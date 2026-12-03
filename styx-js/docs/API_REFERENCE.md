@@ -248,7 +248,7 @@ ledger.eventStream.onEventsByType(EventType.TRANSACTION, (event) => {
 
 ### 3.4 SOS Handling
 
-**Scenario:** A user sends an emergency signal to their peer.
+**Scenario:** Create a local legacy SOS event/outbox entry. This facade is not an emergency service: current v1 peers reject incoming SOS events before admission, without remote receipt or alert delivery.
 
 ```js
 import { EventType } from 'styx-js';
@@ -256,7 +256,7 @@ import { EventType } from 'styx-js';
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-// Send SOS
+// Create the local SOS event/outbox entry; no v1 peer receipt
 await ledger.sendSOS({
   payload: encoder.encode(JSON.stringify({
     type: 'emergency',
@@ -265,7 +265,7 @@ await ledger.sendSOS({
   })),
 });
 
-// Listen for SOS events
+// Local event subscription; incoming v1 peer events are not admitted
 ledger.eventStream.onEventsByType(EventType.SOS, (event) => {
   const data = JSON.parse(decoder.decode(event.payload));
   showEmergencyAlert(data);
@@ -344,7 +344,7 @@ reportExpiredEvents(expired);
 
 ### 3.7 Re-Keying (Device Change)
 
-**Scenario:** A user gets a new device and needs to migrate their identity.
+**Scenario:** Historical local re-key event/outbox construction, not an operational device migration or remote trust-store update. Current v1 peers reject incoming REKEY events before admission.
 
 ```js
 // === Old device ===
@@ -355,10 +355,9 @@ await ledgerOld.blessNewDevice({ newPublicKey: newDevicePubKey });
 // Creates a REKEY event signed by the old key, endorsing the new key.
 
 // === Peer device ===
-// Automatically processes REKEY event:
-// - Verifies old key signature on the blessing
-// - Extracts new public key from the event payload
-// - Updates the trust store to recognize the new key
+// Current v1 peers reject incoming REKEY events before admission.
+// No automatic remote signature processing, key replacement
+// or trust-store update is provided by this illustration.
 ```
 
 **Notes:**
@@ -2676,7 +2675,7 @@ new MergeResult(orderedEvents, mergeEventNeeded)
 
 ### `DeterministicMerge`
 
-> Deterministic merge of forked branches. Both peers apply the same ordering rule, guaranteeing convergence.
+> Deterministically orders the same supplied event set; this reference helper does not establish network synchronization or convergence of actual peer devices.
 
 #### Constructor
 
@@ -4217,7 +4216,7 @@ console.log('Recv key:', bytesToHex(keys.receiveKey));
 const enc = new StyxEncryptor(keys.sendKey, keys.receiveKey);
 const ciphertext = enc.encrypt(payload);
 console.log('Ciphertext:', bytesToHex(ciphertext));
-// Share ciphertext hex with Dart side for decryption verification
+// Local output-shape illustration only; no Dart decryption verification is established
 
 // 5. Shamir round-trip
 import { KeyBackup, ShamirShare } from 'styx-js';

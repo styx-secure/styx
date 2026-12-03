@@ -71,7 +71,7 @@ class PrivateMessenger {
     await _ledger.confirmPairing(peerAlias: alias);
   }
 
-  /// Invia un messaggio di testo.
+  /// Crea un evento di testo locale, non una consegna al peer.
   Future<void> sendText(String text) async {
     await _ledger.sendMessage(
       payload: utf8.encode(jsonEncode({
@@ -82,7 +82,7 @@ class PrivateMessenger {
     );
   }
 
-  /// Invia un messaggio con allegato (solo hash + metadati, non il file).
+  /// Crea un evento locale per hash e metadati, senza consegna del file o al peer.
   Future<void> sendAttachment({
     required String fileHash,
     required String fileName,
@@ -129,7 +129,7 @@ class PrivateMessenger {
         .toList();
   }
 
-  /// Cancella un messaggio (richiede consenso del peer).
+  /// Costruisce una richiesta locale, senza consegna, ACK o cancellazione nello store.
   Future<void> deleteMessage(String eventId) async {
     await _ledger.requestPrune(
       targetEventId: eventId,
@@ -137,7 +137,7 @@ class PrivateMessenger {
     );
   }
 
-  /// Logical payload removal; no legal-compliance or complete-erasure claim.
+  /// Costruisce una richiesta locale; nessuna rimozione nello store o cancellazione completa.
   Future<void> gdprDeleteMessage(String eventId) async {
     await _ledger.requestPrune(
       targetEventId: eventId,
@@ -155,7 +155,7 @@ class PrivateMessenger {
 **Scenari chiave:**
 - **Profilo privacy illustrativo:** Tor non è disponibile; relay e infrastruttura push osservano metadati. Questo schema non è qualificato per comunicazioni sensibili.
 - **Messaggi offline:** L'ordinamento deterministico di eventi locali è distinto dalla consegna o riconciliazione tra dispositivi; non attesta assenza di perdite.
-- **Rimozione logica:** Il motivo API `gdprArticle17` seleziona la rimozione del payload con hash conservato; non attesta conformità GDPR, verificabilità completa né cancellazione di altre copie.
+- **Richiesta di rimozione:** `requestPrune` costruisce soltanto un evento con l'etichetta `gdprArticle17`, senza append, consegna o modifica dello store. L'esecuzione logica locale è un'operazione separata; nessuna conformità GDPR, verificabilità completa o cancellazione di altre copie è attestata.
 - **Cambio telefono:** `blessNewDevice` è una superficie di re-keying di riferimento, non una garanzia completa di migrazione o conservazione della cronologia.
 
 ---
@@ -167,7 +167,7 @@ class PrivateMessenger {
 **Perché Styx:**
 - Tor non è disponibile e il profilo `paranoid` non rende anonima l'identità o l'attività di rete
 - Lo schema usa firme Ed25519; non attesta da solo identità umana del segnalante o valore probatorio legale
-- L'SOS integrato consente segnalazioni di emergenza (es. pericolo immediato sul luogo di lavoro)
+- `sendSOS` crea un evento locale; non attesta recapito, ricezione o un servizio di emergenza
 - Il pruning di riferimento rimuove logicamente payload; non garantisce cancellazione di tutti i dati o conformità GDPR
 - Il pairing remoto con mnemonic evita qualsiasi incontro fisico tra segnalante e ricevente
 
@@ -215,7 +215,7 @@ class WhistleblowerApp {
     await _ledger.confirmPairing(peerAlias: alias);
   }
 
-  /// Il lavoratore invia una segnalazione dettagliata.
+  /// Il lavoratore crea un evento locale per una segnalazione, senza recapito attestato.
   Future<void> submitReport({
     required String category,
     required String description,
@@ -288,7 +288,7 @@ class WhistleblowerApp {
     );
   }
 
-  /// Illustrative logical payload removal, not proof of GDPR compliance.
+  /// Costruisce una richiesta locale; nessuna rimozione nello store o conformità GDPR.
   Future<void> deleteMyReports() async {
     final events = await _ledger.getHistory();
     final myKey = _ledger.identity!.publicKey.toString();
@@ -330,7 +330,7 @@ class WhistleblowerApp {
 - Le firme delle annotazioni non attestano da sole attribuzione umana o immutabilità applicativa completa
 - Il profilo `private` non attesta protezione dei metadati di registrazione, instradamento e temporizzazione delle push
 - Il backup Shamir consente al paziente di distribuire l'accesso alla propria identità tra familiari di fiducia
-- La retention policy gestisce automaticamente la scadenza dei dati clinici
+- La policy di riferimento identifica eventi locali scaduti; non effettua cancellazione automatica dei dati clinici
 
 **Tipi di evento usati:** `transaction`, `message`, `config`
 
@@ -443,7 +443,7 @@ class ClinicalDiaryApp {
         .toList();
   }
 
-  /// Illustrative logical payload removal, not proof of GDPR compliance.
+  /// Costruisce una richiesta locale; nessuna rimozione nello store o conformità GDPR.
   Future<void> patientGdprDeletion(String eventId) async {
     await _ledger.requestPrune(
       targetEventId: eventId,
@@ -454,10 +454,10 @@ class ClinicalDiaryApp {
 ```
 
 **Scenari chiave:**
-- **Aderenza terapeutica:** Il medico verifica che il paziente assume regolarmente i farmaci. Ogni conferma è firmata dal paziente — log di aderenza verificabile.
+- **Aderenza terapeutica:** Una conferma firmata è un evento tecnico locale; non attesta assunzione reale dei farmaci, identità umana o completezza del diario.
 - **Secondo parere:** `validateChain()` è un'operazione del riferimento, non una garanzia completa di autenticità o inalterabilità del diario clinico.
-- **Paziente incapacitato:** Due familiari combinano le loro share Shamir (soglia 2/3) per accedere al diario clinico e informare il medico curante.
-- **Cambio medico:** Il paziente crea un nuovo ledger con il nuovo medico; il vecchio diario resta intatto e verificabile come archivio storico.
+- **Paziente incapacitato:** Share Shamir valide possono ricostruire la chiave privata, non attestano disponibilità, accesso completo o custodia del diario clinico.
+- **Cambio medico:** Un archivio locale distinto non attesta conservazione completa, integrità applicativa o migrazione dei dati tra dispositivi.
 
 ---
 
@@ -466,8 +466,8 @@ class ClinicalDiaryApp {
 **Descrizione:** Schema illustrativo per registrare hash SHA-256 di documenti, foto o altri file. L'hash e il ledger di riferimento non attestano da soli provenienza, esistenza a data certa o valore probatorio legale.
 
 **Perché Styx:**
-- La catena hash SHA-256 crea una timeline verificabile di notarizzazioni
-- Entrambi i peer possiedono una copia del ledger — nessun singolo punto di fallimento
+- La catena hash consente controlli locali di riferimento; non attesta notarizzazione, data certa o completezza applicativa
+- La facciata crea eventi locali; non replica automaticamente lo storico né elimina i punti di fallimento
 - Le firme Ed25519 non attestano da sole l'identità umana di chi presenta un documento
 - Il vector clock fornisce ordinamento causale preciso anche senza server di timestamp centralizzato
 - Nessun costo per notarizzazione (a differenza delle soluzioni blockchain)
@@ -654,7 +654,7 @@ class CustodyApp {
     );
   }
 
-  /// Invia una comunicazione formale all'altro genitore.
+  /// Crea un evento locale di comunicazione, senza consegna o valore formale attestati.
   Future<void> sendFormalMessage(String text) async {
     await _ledger.sendMessage(
       payload: utf8.encode(jsonEncode({
@@ -683,7 +683,7 @@ class CustodyApp {
     return summary;
   }
 
-  /// Illustrative logical payload removal, not proof of GDPR compliance.
+  /// Costruisce una richiesta locale; nessuna rimozione nello store o conformità GDPR.
   Future<void> gdprDelete(String eventId) async {
     await _ledger.requestPrune(
       targetEventId: eventId,
@@ -713,9 +713,9 @@ class CustodyApp {
 **Descrizione:** Schema illustrativo per proposte, accettazioni, consegne e conferme di pagamento come eventi firmati. Firme e catena hash non attestano un'integrità applicativa completa o l'immutabilità degli accordi.
 
 **Perché Styx:**
-- La doppia firma (entrambi i peer firmano i propri eventi) crea un registro bilaterale di impegni
+- Firme su eventi locali non attestano un registro bilaterale sincronizzato, identità umana o impegni giuridici
 - Il merge di riferimento ordina gli eventi disponibili; non attesta sincronizzazione o convergenza di dispositivi reali
-- La retention policy automatica gestisce la scadenza della documentazione contrattuale
+- La policy di riferimento identifica eventi scaduti; esecuzione della rimozione e gestione della documentazione restano separate
 - Lo schema non elimina i rischi di esposizione dei dati o dei metadati presso terze parti
 
 **Tipi di evento usati:** `transaction`, `message`, `config`
@@ -844,8 +844,8 @@ class FreelanceContractApp {
 **Perché Styx:**
 - I check-in firmati sono dati tecnici; firme e orologi non attestano da soli veridicità o tempo reale dei progressi
 - Lo schema non è qualificato per dati personali sensibili né attesta riservatezza completa rispetto a terze parti
-- La sincronizzazione offline consente check-in in qualsiasi momento e luogo
-- Il pruning bilaterale permette di rimuovere consensualmente i dati dettagliati dopo il raggiungimento dell'obiettivo
+- I check-in sono eventi locali; la facciata non fornisce sincronizzazione offline automatica
+- `requestPrune` costruisce un evento di richiesta; l'eventuale rimozione logica locale richiede esecuzione esplicita separata e non cancella le altre copie
 
 **Tipi di evento usati:** `transaction`, `message`, `config`
 
@@ -905,7 +905,7 @@ class AccountabilityApp {
     );
   }
 
-  /// Invia un messaggio di supporto al partner.
+  /// Crea un messaggio locale, senza consegna al partner attestata.
   Future<void> sendEncouragement(String text) async {
     await _ledger.sendMessage(
       payload: utf8.encode(jsonEncode({
@@ -966,7 +966,7 @@ class AccountabilityApp {
 **Perché Styx:**
 - Il backup Shamir divide la chiave privata tra più eredi con soglia configurabile
 - Il ledger firmato di riferimento non attesta un inventario patrimoniale completo, immutabile o qualificato
-- Il re-keying consente il trasferimento formale dell'identità a un erede
+- Il re-keying costruisce un evento di riferimento; non attesta migrazione operativa o trasferimento formale dell'identità a un erede
 - Tor non è disponibile; il profilo `private` non attesta anonimato o protezione completa dei dati patrimoniali
 - Nessuna retention policy: i dati patrimoniali devono persistere indefinitamente
 
@@ -1240,7 +1240,7 @@ class DeliveryTrackingApp {
 **Scenari chiave:**
 - **Pacco di valore:** Lo schema usa QR e checkpoint firmati; non attesta un'autenticazione completa o prova incontestabile del percorso reale.
 - **Consegna contestata:** L'evento `delivery_confirmed` firmato non attesta da solo una consegna avvenuta nel mondo reale.
-- **Zone senza copertura:** Il corriere attraversa aree senza rete. Gli eventi vengono accodati nell'outbox locale e sincronizzati al rientro della copertura.
+- **Zone senza copertura:** La facciata crea eventi locali, senza accodamento outbox o sincronizzazione automatica alla riconnessione.
 
 ---
 
@@ -1249,7 +1249,7 @@ class DeliveryTrackingApp {
 **Descrizione:** Schema illustrativo per visite, farmaci, parametri e segnalazioni tra caregiver e assistito. Il ledger non attesta un registro incontestabile delle cure prestate o un'applicazione qualificata; l'SOS di riferimento non è un servizio di emergenza.
 
 **Perché Styx:**
-- L'SOS integrato permette all'anziano di inviare un segnale di emergenza con geolocalizzazione
+- `sendSOS` crea un evento locale con i dati forniti, senza garanzia di invio, ricezione remota o assistenza di emergenza
 - Firme e timestamp non attestano da soli veridicità, data certa o completezza delle cure registrate
 - Il profilo privacy `private` non attesta protezione dei metadati di registrazione, instradamento e temporizzazione delle push
 - Il backup Shamir permette all'anziano di distribuire l'accesso alla propria identità tra familiari fidati
@@ -1311,7 +1311,7 @@ class CaregiverApp {
     );
   }
 
-  /// L'anziano invia un segnale SOS con posizione.
+  /// Crea un evento SOS locale con posizione; nessuna ricezione remota attestata.
   Future<void> sendEmergency({
     required double lat,
     required double lng,
@@ -1327,7 +1327,7 @@ class CaregiverApp {
     );
   }
 
-  /// Il caregiver ascolta gli SOS in tempo reale.
+  /// Superficie illustrativa locale; nessuna ricezione peer degli SOS in tempo reale.
   void onEmergency(void Function(Map<String, dynamic>) callback) {
     _ledger.eventStream.eventsByType(EventType.sos).listen((event) {
       callback(jsonDecode(utf8.decode(event.payload!)));
@@ -1360,7 +1360,7 @@ class CaregiverApp {
         .toList();
   }
 
-  /// Verifica che il registro non sia stato alterato.
+  /// Controlli tecnici locali della catena; nessuna attestazione di integrità completa.
   Future<bool> verifyCareLog() async {
     final error = await _ledger.validateChain();
     return error == null;

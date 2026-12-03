@@ -257,25 +257,25 @@ ledger.eventStream.eventsByType(EventType.sos).listen((event) {
 final events = await ledger.getHistory();
 final targetEvent = events.first;
 
-// Request bilateral prune (asks peer to also delete)
+// Construct a local request event; this facade does not deliver it to a peer
 await ledger.requestPrune(
   targetEventId: targetEvent.eventId,
   reason: PruneReason.userRequest,
 );
-// Flow: PRUNE_REQUEST → peer sends PRUNE_ACK → payload nullified on both sides
+// No store mutation, peer ACK or bilateral execution occurs in this call.
 
-// Legacy reason label: unilateral logical removal, not proof of legal compliance
+// Legacy reason label recorded in the request, not an execution mode
 await ledger.requestPrune(
   targetEventId: targetEvent.eventId,
   reason: PruneReason.gdprArticle17,
 );
-// Payload is immediately nullified locally. The hash chain remains intact.
+// This only constructs a request event; the payload in storage is unchanged.
 ```
 
 **Notes:**
-- Pruning nullifies the `payload` field and retains the event hash; this does not establish full verifiability.
-- Bilateral pruning requires both `PRUNE_REQUEST` and `PRUNE_ACK` events before execution.
-- The `gdprArticle17` reason selects immediate unilateral logical payload removal without peer acknowledgment; its name establishes no legal compliance or erasure of other copies.
+- `SovereignLedger.requestPrune` constructs and returns a request event for any reason; it does not append, deliver or execute that event or alter stored payloads.
+- The separate explicit `PruneProtocol.executeBilateralPrune` and `executeUnilateralPrune` methods perform local logical payload removal through `EventDao`, retaining the stored hash field, not complete chain verifiability.
+- `gdprArticle17` is only a request reason label, not a unilateral execution selector or evidence of legal compliance or erasure of other copies.
 
 ### 3.6 Automatic Retention Policy
 
@@ -308,7 +308,7 @@ for (final event in expired) {
 
 ### 3.7 Re-Keying (Device Change)
 
-**Scenario:** A user gets a new phone and needs to migrate their identity.
+**Scenario:** Historical illustration of local re-key event construction. The facade does not automatically deliver the event, migrate history or update a remote peer.
 
 **Prerequisites:** Access to the old device (or Shamir backup shares).
 
@@ -323,10 +323,10 @@ final status = await ledgerNew.checkMigrationStatus();
 //                → waitingPeerAck → syncingHistory → completed
 
 // === Peer device ===
-// Automatically processes REKEY event:
-// - Verifies old key signature on the blessing
-// - Extracts new public key from the event payload
-// - Updates the trust store to recognize the new key
+// Historical intended peer workflow, not implemented by this facade:
+// - No automatic remote REKEY admission or signature processing
+// - No automatic remote public-key replacement
+// - No automatic remote trust-store update
 ```
 
 **Notes:**
@@ -393,23 +393,23 @@ await ledger.setPrivacyProfile(PrivacyProfile.private);
 - The `DummyDetector` class inspects this field.
 - Profile changes take effect on the next push bridge registration.
 
-### 3.10 Offline Sync and Merge
+### 3.10 Local Fork/Merge Reference Helpers
 
-**Scenario:** Both peers create events while offline. When they reconnect, the fork must be resolved deterministically.
+**Scenario:** Inspect reference fork/merge helpers and local chain validation. `SovereignLedger` does not orchestrate these helpers into automatic reconnect synchronization or peer convergence.
 
 ```dart
 // Both peers work offline...
 // Peer A creates events: E1a, E2a (VC: {a:3, b:1}, {a:4, b:1})
 // Peer B creates events: E1b, E2b (VC: {a:2, b:2}, {a:2, b:3})
 
-// When they reconnect, the ledger engine detects the fork:
+// Reference helper operations, not an automatic reconnect workflow:
 // - ForkDetector finds events sharing the same previousHash
 // - DeterministicMerge orders concurrent events:
 //   1. Sort by vector clock total (ascending)
 //   2. Tiebreak by sender pubkey (lexicographic)
-// - A MERGE event is appended to linearize the chain
+// - A MERGE event can be constructed separately; no automatic append or sync
 
-// This happens automatically during sync. To manually validate:
+// Only local chain validation is executed by the following unchanged snippet:
 final error = await ledger.validateChain();
 if (error != null) {
   print('Chain error: ${error.errorType} at ${error.eventId}');
@@ -419,8 +419,8 @@ if (error != null) {
 ```
 
 **Notes:**
-- Both peers apply the same deterministic ordering rule, guaranteeing convergence without additional communication.
-- The MERGE event payload contains the hashes of both branch tips and the common ancestor.
+- The helper deterministically orders the same supplied event set; this does not establish remote synchronization, delivery or convergence of actual devices.
+- The reference MERGE-event structure describes branch tips and an ancestor; the facade does not automatically construct, append or deliver it during reconnect.
 
 ### 3.11 Chain Validation
 
@@ -642,7 +642,7 @@ Future<void> setPrivacyProfile(PrivacyProfile profile)
 
 ##### `requestPrune({required String targetEventId, required PruneReason reason})`
 
-> Requests pruning of a specific event. Bilateral for `userRequest`/`retentionExpired`, unilateral for `gdprArticle17`.
+> Constructs a request event with the supplied reason label. No append, peer delivery, acknowledgment or stored-payload removal is performed by this facade call, including for `gdprArticle17`.
 
 ```dart
 Future<void> requestPrune({
@@ -2074,7 +2074,7 @@ class InvalidShareException implements Exception {
 
 ### `SecureKeyStore`
 
-> Abstract interface for secure key storage (hardware enclave backed in production).
+> Abstract key-storage interface. This package supplies `InMemoryKeyStore`; the interface name does not qualify hardware-enclave backing or production custody.
 
 ```dart
 abstract class SecureKeyStore {
@@ -2812,7 +2812,7 @@ Fork? detectForkOnReceive({
 
 ### `DeterministicMerge`
 
-> Performs deterministic merge of forked branches. Both peers apply the same ordering rule, guaranteeing convergence.
+> Deterministically orders the same supplied event set. This reference helper does not establish network synchronization or convergence of actual peer devices.
 
 #### Methods
 
@@ -3890,13 +3890,13 @@ Registers (or updates) a device in process memory. Idempotent — if a registrat
 | `platform` | `string` | No | `"android"` | `"android"` or `"ios"` |
 | `privacy_profile` | `string` | No | `"balanced"` | `"balanced"`, `"private"`, or `"paranoid"` |
 
-**Privacy profiles and dummy push behavior:**
+**Reference scaffold profile parameters (not delivered push behavior):**
 
-| Profile | Poisson Lambda | Approx. Frequency | Behavior |
-|---------|----------------|-------------------|----------|
-| `balanced` | 0 | No dummies | Real pushes only |
-| `private` | 1/150 (~0.0067) | ~4–6 per day | Poisson-distributed dummy pushes; no network activity on dummy wake |
-| `paranoid` | 1/30 (~0.033) | ~48 per day | Poisson-distributed dummy pushes; real relay connections on dummy wake |
+| Profile | Poisson Lambda | Supplied wiring |
+|---------|----------------|-----------------|
+| `balanced` | 0 | No scheduler invocation for dummies; no FCM/APNs delivery |
+| `private` | 1/150 (~0.0067) | Scheduler may invoke the logging-only sender; no metadata-privacy guarantee |
+| `paranoid` | 1/30 (~0.033) | Scheduler may invoke the logging-only sender; no metadata-privacy guarantee |
 
 **Response `200 OK`** (`Content-Type: application/json`):
 
@@ -4024,7 +4024,7 @@ Returned with HTTP `400`. Body is JSON-formatted but `Content-Type` is `text/pla
 
 ### Push Notification Payload
 
-The scaffold constructs **data-only** wake-up payloads with the fields below. The supplied sender logs them; it does not deliver FCM/APNs notifications.
+`BuildWakeUpPayload` is a standalone helper for the **data-only** structure below. The supplied scheduler does not call it: it invokes `SendWakeUp(reg)` directly. `LogSender` logs registration-related information, not this payload, and does not construct or deliver FCM/APNs notifications.
 
 #### PushPayload
 
@@ -4056,7 +4056,7 @@ The subscriber interface describes relay listening and dispatcher invocation for
 
 #### DummyScheduler
 
-The scheduler scaffold runs with a **1-second ticker** and samples delays using each registration's privacy-profile lambda. Eligible ticks construct a dummy payload and invoke the sender interface; the supplied `LogSender` only logs it. The reference profile parameters below do not qualify delivered notifications or metadata privacy.
+The scheduler scaffold runs with a **1-second ticker** and samples delays using each registration's privacy-profile lambda. Eligible ticks invoke `SendWakeUp(reg)` without constructing a dummy payload. The supplied `LogSender` logs registration-related information only; it does not construct or deliver notifications. The reference sampling parameters below do not qualify delivered notifications or metadata privacy.
 
 | Profile | Lambda | Mean Interval |
 |---------|--------|---------------|
@@ -4075,7 +4075,7 @@ The scheduler scaffold runs with a **1-second ticker** and samples delays using 
 | **BIP-39** | Bitcoin Improvement Proposal 39 — mnemonic code for generating deterministic keys |
 | **Blessing** | A REKEY event where the old key endorses a new key for device migration |
 | **Chain hash** | `SHA-256(previousHash \|\| eventType \|\| payload \|\| hlcBytes)` |
-| **Double Check** | 6-digit verification code derived from SPAKE2 session key, compared verbally |
+| **Double Check** | A 6-digit display-code helper derived from the SPAKE2 session key for verbal comparison; matching codes alone do not establish complete peer authentication |
 | **Ed25519** | Elliptic curve digital signature algorithm used for all Styx signatures |
 | **Fork** | When two peers create events concurrently from the same ancestor |
 | **GF(256)** | Galois Field used in Shamir's Secret Sharing arithmetic |

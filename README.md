@@ -270,10 +270,10 @@ These are experimental reference components, not a qualified complete peer-authe
 - Reference failover transports: Nostr → Email/IMAP. Tor/SOCKS5 routing is unavailable: `enableTor: true`, `useTor: true` and `TorTransportDecorator.connect()`/`send()` reject unconditionally with `UnsupportedError`, even with a ready Tor manager; no direct fallback from that opt-in or anonymity guarantee
 
 ### Privacy and retention
-- Three push notification profiles: **Balanced** (no dummies), **Private** (Poisson-distributed dummy pushes), **Paranoid** (dummy pushes with real relay connections)
-- Bilateral pruning protocol: `PRUNE_REQUEST` → `PRUNE_ACK` → payload removed, hash preserved
+- Reference client profiles: **Balanced**, **Private** (local dummy-payload discard), **Paranoid** (relay-connection callback for dummy payloads). The supplied Go scaffold does not deliver FCM/APNs notifications; these profiles do not establish traffic-pattern or metadata privacy
+- Reference bilateral pruning components: request/acknowledgment event helpers and explicit local payload-removal methods retaining the stored hash field; the facade does not orchestrate peer delivery or automatic execution
 - Application-directed removal; no guarantee of physical erasure from backups, replicas, restored snapshots or copies held by recipients
-- Configurable retention policies with automatic expiration
+- Configurable reference retention policies that identify expired events; not automatic payload removal by the facade
 
 The SDK provides mechanisms for signed state transitions and application-directed retention. It does not establish GDPR compliance or guarantee erasure from backups, replicas, restored snapshots or copies held by recipients.
 
