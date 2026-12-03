@@ -59,7 +59,8 @@ class LedgerConfig {
   /// Event types subject to retention policy.
   final List<EventType> retentionTypes;
 
-  /// Whether to enable Tor routing.
+  /// Requests Tor routing, currently unsupported.
+  /// Initialization refuses this option before any connection or local work.
   final bool enableTor;
 
   /// Tor bootstrap timeout.

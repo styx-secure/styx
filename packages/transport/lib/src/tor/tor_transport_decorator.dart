@@ -4,50 +4,43 @@ import 'package:styx_transport/src/tor/tor_manager.dart';
 import 'package:styx_transport/src/transport_interface.dart';
 import 'package:styx_transport/src/transport_message.dart';
 
-/// Decorator that routes a [TransportInterface] through Tor.
+/// Disabled Tor wrapper: SOCKS5 routing is not implemented.
 ///
-/// Wraps any transport implementation to add Tor SOCKS5 proxy routing.
-/// Ensures Tor is bootstrapped before the inner transport connects.
+/// Fails closed even when Tor is ready or the inner transport is connected.
+/// The manager parameter is retained for source compatibility, not started.
 class TorTransportDecorator implements TransportInterface {
-  /// Creates a [TorTransportDecorator].
+  /// Creates a wrapper whose connect/send operations always refuse traffic.
   TorTransportDecorator({
     required TransportInterface inner,
+    // Kept for source compatibility; bootstrapping cannot enable SOCKS routing.
+    // ignore: avoid_unused_constructor_parameters
     required TorManager torManager,
-  }) : _inner = inner,
-       _torManager = torManager;
+  }) : _inner = inner;
+
+  /// Explicit reason shared by callers that request unsupported Tor routing.
+  static const routingUnavailable = 'Tor SOCKS5 routing is not implemented';
 
   final TransportInterface _inner;
-  final TorManager _torManager;
 
   @override
-  TransportState get currentState => _inner.currentState;
+  TransportState get currentState => TransportState.disconnected;
 
   @override
-  Stream<TransportState> get stateChanges => _inner.stateChanges;
+  Stream<TransportState> get stateChanges => const Stream.empty();
 
   @override
-  Stream<TransportMessage> get messages => _inner.messages;
+  Stream<TransportMessage> get messages => const Stream.empty();
 
   @override
-  bool get isAvailable =>
-      _torManager.state == TorState.ready && _inner.isAvailable;
+  bool get isAvailable => false;
 
   @override
-  Future<void> connect() async {
-    if (_torManager.state != TorState.ready) {
-      await _torManager.start();
-    }
-    if (_torManager.state != TorState.ready) {
-      throw StateError('Tor failed to bootstrap');
-    }
-    await _inner.connect();
-  }
+  Future<void> connect() async => throw UnsupportedError(routingUnavailable);
 
   @override
-  Future<void> disconnect() async {
-    await _inner.disconnect();
-  }
+  Future<void> disconnect() => _inner.disconnect();
 
   @override
-  Future<void> send(TransportMessage message) => _inner.send(message);
+  Future<void> send(TransportMessage message) async =>
+      throw UnsupportedError(routingUnavailable);
 }
