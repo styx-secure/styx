@@ -54,7 +54,7 @@ Styx è una libreria Dart/Flutter per costruire ledger crittografici sovrani, pe
 ├─────────────────────────────────────────────┤
 │  4. Reliability Layer (push_bridge_client)   │  FCM/APNs, privacy profiles
 ├─────────────────────────────────────────────┤
-│  3. Transport Layer (transport)              │  Nostr, Email/IMAP, Tor, failover
+│  3. Transport Layer (transport)              │  Nostr, Email/IMAP, failover; Tor indisponibile
 ├─────────────────────────────────────────────┤
 │  2. Integrity Layer (ledger_engine + storage)│  Event chain, vector clocks, pruning
 ├─────────────────────────────────────────────┤
@@ -763,7 +763,7 @@ LedgerConfig({
 | privacyProfile | `PrivacyProfile` | No | `balanced` | Profilo di privacy per le notifiche push |
 | retentionPeriod | `Duration?` | No | `null` | Periodo di retention per l'auto-pruning |
 | retentionTypes | `List<EventType>` | No | `[]` | Tipi di evento soggetti a retention |
-| enableTor | `bool` | No | `false` | Instrada il trasporto attraverso Tor |
+| enableTor | `bool` | No | `false` | Non supportato: `true` rifiuta l’inizializzazione con `UnsupportedError`; l’instradamento SOCKS5 non è implementato |
 | torTimeout | `Duration` | No | 120s | Timeout di bootstrap Tor |
 | logLevel | `LogLevel` | No | `info` | Livello di verbosità del logging |
 
@@ -3063,7 +3063,7 @@ Gerarchia predefinita:
 1. Nostr (3 retry, timeout 5s)
 2. Email (2 retry, timeout 30s) — se fornito
 
-Quando `useTor` è true, i trasporti vengono avvolti con `TorTransportDecorator`.
+Quando `useTor` è true, questa factory lancia `UnsupportedError`, con o senza un `TorManager`, prima di creare la catena. L'instradamento SOCKS5 non è implementato; non viene scelto un ripiego diretto e Tor non viene avviato. La gerarchia predefinita senza Tor resta invariata.
 
 ---
 
@@ -3317,7 +3317,7 @@ enum TorState { stopped, bootstrapping, ready, error }
 
 ### `TorTransportDecorator`
 
-> Decorator che instrada qualsiasi `TransportInterface` attraverso il proxy SOCKS5 Tor. Assicura che Tor sia avviato prima che il trasporto interno si connetta.
+> Wrapper di compatibilità che rifiuta l'operazione perché l'instradamento Tor SOCKS5 non è implementato. Non fornisce instradamento tramite proxy né anonimato.
 
 #### Costruttore
 
@@ -3328,7 +3328,7 @@ TorTransportDecorator({
 })
 ```
 
-Implementa `TransportInterface`. Il getter `isAvailable` richiede sia la disponibilità di Tor che quella del trasporto interno.
+Implementa `TransportInterface` senza inoltrare traffico: `connect()` e `send()` falliscono con `UnsupportedError` senza avviare Tor né chiamare la corrispondente operazione interna, anche con manager pronto e trasporto interno connesso. `isAvailable` è sempre `false`, `currentState` è `disconnected` e i due stream esposti sono vuoti. `disconnect()` può delegare soltanto per la pulizia. I parametri del costruttore restano invariati per compatibilità sorgente.
 
 ---
 

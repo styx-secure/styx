@@ -138,6 +138,9 @@ class SovereignLedger {
   ///
   /// Validates the chain, checks for a paired peer, and connects transport.
   Future<void> initialize() async {
+    if (config.enableTor) {
+      throw UnsupportedError(TorTransportDecorator.routingUnavailable);
+    }
     _setState(StyxState.initializing);
 
     _privacyProfile = config.privacyProfile;
