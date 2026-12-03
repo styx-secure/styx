@@ -72,7 +72,7 @@ The legacy pairing helpers below are experimental references, distinct from the 
 ### Typical Flow
 
 1. **Generate identity** -- Ed25519 keypair via `IdentityManager`.
-2. **Pair** -- Exchange public keys via QR code (local) or BIP-39 mnemonic (remote).
+2. **Pairing references** -- QR and mnemonic helpers; the caller explicitly orchestrates remote service messages, transport and peer-key assignment, not a mnemonic-only key exchange.
 3. **Create local events** -- Append signed events locally and enqueue them for transport.
 4. **Remote admission is disabled** -- Updated v1 peers reject recognized inbound ledger events;
    fork/merge modules remain present but are not reachable from that contained facade path.
@@ -183,7 +183,7 @@ const mnemonic = await ledgerA.startRemotePairing();
 // === Device B (responder) ===
 await ledgerB.startRemotePairing(mnemonic);
 
-// The facade calls above only generate or validate a local mnemonic.
+// The JS facade only generates or echoes a local string, without validating it.
 // Separate application-managed service exchange is needed before a display code.
 
 // === Both devices ===
@@ -314,7 +314,7 @@ compliance; a separately reviewed v2 design is required.
 
 ### 3.6 Retention Policies
 
-**Scenario:** Automatically identify events that exceed a time-based retention period.
+**Scenario:** Identify expired events on explicit request; no timer or automatic payload removal is provided, and v1 pruning remains disabled.
 
 ```js
 import { EventType, LedgerConfig } from 'styx-js';
@@ -573,7 +573,7 @@ await ledger.processPairingQr(qrPayload): Promise<object>
 
 ##### `startRemotePairing(existingMnemonic)`
 
-> Starts remote pairing. If no mnemonic is provided, generates one (initiator role). If a mnemonic is provided, joins as responder.
+> Generates a local mnemonic or returns the supplied string without validating it or starting a responder SPAKE2 exchange. The caller separately orchestrates service messages, transport and peer-key assignment.
 
 ```js
 await ledger.startRemotePairing(existingMnemonic?): Promise<string>
@@ -855,7 +855,7 @@ import { StyxState } from 'styx-js';
 | `StyxState.UNINITIALIZED` | Not yet initialized |
 | `StyxState.INITIALIZING` | Initialization in progress |
 | `StyxState.UNPAIRED` | Initialized but no peer paired |
-| `StyxState.READY` | Paired and transport connected |
+| `StyxState.READY` | Local peer record and relay connection state; not proof of complete peer authentication or v1 ledger synchronization |
 | `StyxState.DEGRADED` | Paired but transport connection failed |
 | `StyxState.PAIRING` | Pairing in progress |
 | `StyxState.MIGRATING` | Device migration in progress |

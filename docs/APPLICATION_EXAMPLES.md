@@ -169,7 +169,7 @@ class PrivateMessenger {
 - Lo schema usa firme Ed25519; non attesta da solo identità umana del segnalante o valore probatorio legale
 - `sendSOS` crea un evento locale; non attesta recapito, ricezione o un servizio di emergenza
 - Il pruning di riferimento rimuove logicamente payload; non garantisce cancellazione di tutti i dati o conformità GDPR
-- Il pairing remoto con mnemonic evita qualsiasi incontro fisico tra segnalante e ricevente
+- L'helper mnemonico locale non fornisce pairing remoto completo: scambio dei messaggi del servizio, canale e assegnazione della chiave peer restano a carico del chiamante
 
 **Tipi di evento usati:** `transaction`, `sos`, `message`, `config`
 

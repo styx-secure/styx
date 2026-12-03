@@ -65,7 +65,7 @@ The legacy pairing and ledger APIs below are experimental reference components, 
 ### Typical Flow
 
 1. **Generate identity** — Ed25519 keypair via `IdentityManager`.
-2. **Pair** — Exchange public keys via QR code (local) or BIP-39 mnemonic (remote).
+2. **Pairing references** — QR and mnemonic helpers; the caller explicitly orchestrates remote service messages, transport and peer-key assignment, not a mnemonic-only key exchange.
 3. **Create local events** — Append signed events to the local hash chain; the Dart facade does not provide an operational peer-delivery/synchronization flow.
 4. **Resolve forks** — Deterministic merge when peers produce concurrent events.
 5. **Prune** — Application-directed logical payload removal; not GDPR compliance or erasure of replicas, backups or recipients' copies.
@@ -154,6 +154,8 @@ if (result.isValid) {
 
 **Scenario:** Historical local mnemonic helpers, distinct from MLS chat invitations. The facade does not perform SPAKE2 message exchange: the application must separately orchestrate `RemotePairingService` messages over its own channel and exchange peer keys. Matching display codes or a local `ready` state do not establish complete peer authentication or operational connectivity.
 
+The preserved snippet is historical and not executable against the current Dart responder/confirmation signatures. It is not a current pairing recipe.
+
 **Prerequisites:** Both devices have initialized `SovereignLedger` in `unpaired` state.
 
 ```dart
@@ -166,7 +168,7 @@ final mnemonic = await ledgerA.startRemotePairing();
 // User enters the mnemonic received from Device A
 await ledgerB.startRemotePairing(existingMnemonic: mnemonic);
 
-// The facade calls above only generate or validate a local mnemonic.
+// The Dart facade only generates a local mnemonic; it does not join a responder.
 // Separate application-managed service exchange is needed before a display code.
 
 // === Both devices ===
@@ -319,8 +321,8 @@ await ledgerOld.blessNewDevice(newPublicKey: newDevicePublicKey);
 
 // === New device ===
 final status = await ledgerNew.checkMigrationStatus();
-// MigrationState: idle → newKeyGenerated → blessingCreated → blessingSent
-//                → waitingPeerAck → syncingHistory → completed
+// Historical call shape above is not executable: current API requires a key.
+// The helper does not traverse sent/remote-ACK/history-sync states.
 
 // === Peer device ===
 // Historical intended peer workflow, not implemented by this facade:
@@ -332,7 +334,7 @@ final status = await ledgerNew.checkMigrationStatus();
 **Notes:**
 - The REKEY event is signed by the old private key and contains the new public key in its payload.
 - The peer must verify the blessing signature before accepting the new key.
-- States: `idle → newKeyGenerated → blessingCreated → blessingSent → waitingPeerAck → syncingHistory → completed`.
+- The helper sets `newKeyGenerated`, `blessingCreated`, `completed` or `failed`; enum labels `blessingSent`, `waitingPeerAck` and `syncingHistory` are not an implemented device-to-peer sequence.
 
 ### 3.8 Identity Backup and Restore (Shamir)
 
@@ -364,11 +366,11 @@ await restoredLedger.restoreIdentity(
 - Shamir splitting uses GF(256) arithmetic (Galois Field).
 - Shares are serialized as Base64 strings with embedded index metadata.
 - The threshold is the minimum number of shares needed for reconstruction.
-- After restore, the `ShamirBackupService` verifies the reconstructed key by re-deriving the public key and checking it matches.
+- `ShamirBackupService.verifyShares` reconstructs a seed, derives a keypair and checks key shape; it does not compare the result with an expected identity.
 
 ### 3.9 Privacy Profiles for Push Notifications
 
-**Scenario:** Configure push notification behavior to balance between battery life and metadata privacy.
+**Scenario:** Configure local handling of supplied push payloads, without qualifying battery use or metadata privacy.
 
 ```dart
 // Set privacy profile
@@ -533,17 +535,17 @@ Future<PairingResult> processPairingQr(String qrPayload)
 
 ##### `startRemotePairing({String? existingMnemonic})`
 
-> Starts remote pairing. If no mnemonic is provided, generates one (initiator role). If a mnemonic is provided, joins as responder.
+> Historical signature below, not the current executable Dart facade API. The current call generates a local mnemonic only; it does not accept a responder mnemonic or perform SPAKE2 exchange. The caller must separately orchestrate service, transport and peer-key assignment.
 
 ```dart
 Future<String> startRemotePairing({String? existingMnemonic})
 ```
 
-**Returns:** The BIP-39 mnemonic (new or existing).
+**Returns:** A newly generated local mnemonic in the current Dart facade; the preserved historical signature is not executable as shown.
 
 ##### `getDoubleCheckCode()`
 
-> Returns the 6-digit Double Check verification code after SPAKE2 completes.
+> Reads a local display-code helper after separately orchestrated service exchange; `startRemotePairing` alone does not establish that exchange or complete peer authentication.
 
 ```dart
 Future<String> getDoubleCheckCode()
@@ -553,7 +555,7 @@ Future<String> getDoubleCheckCode()
 
 ##### `confirmPairing({String? peerAlias})`
 
-> Confirms pairing after QR scan or Double Check verification.
+> Historical signature below, not the current executable Dart call shape: the current method also requires an explicit `codeMatches` decision. Confirmation is local state, not a qualified complete peer-authentication guarantee.
 
 ```dart
 Future<void> confirmPairing({String? peerAlias})
@@ -1075,7 +1077,7 @@ RemotePairingService({
 |------|------|-------------|
 | state | `RemotePairingState` | Current pairing state |
 | stateStream | `Stream<RemotePairingState>` | Reactive state changes |
-| peerPublicKey | `StyxPublicKey?` | Peer's public key (available after SPAKE2) |
+| peerPublicKey | `StyxPublicKey?` | Caller-assigned peer key; not automatically populated by service-message exchange |
 
 #### Methods
 
@@ -1358,7 +1360,7 @@ Future<ReKeyResult> processReKeyEvent(LedgerEvent rekeyEvent)
 
 ##### `isReKeyAcknowledged(StyxPublicKey newKey)`
 
-> Checks if the peer has accepted the new key.
+> Queries the local trust store for the supplied key; this is not remote peer acknowledgment.
 
 ```dart
 Future<bool> isReKeyAcknowledged(StyxPublicKey newKey)
@@ -1430,7 +1432,7 @@ Future<LedgerEvent> blessNewDevice()
 
 ##### `checkPeerAcknowledgment(StyxPublicKey newPublicKey)`
 
-> Step 3: Checks if the peer has acknowledged the re-key.
+> Queries the local trust store for the supplied key; this is not remote peer acknowledgment.
 
 ```dart
 Future<bool> checkPeerAcknowledgment(StyxPublicKey newPublicKey)
@@ -3610,7 +3612,7 @@ enum PrivacyProfile { balanced, private, paranoid }
 
 | Value | Description | Battery | Privacy |
 |-------|-------------|---------|---------|
-| `balanced` | Real pushes only | Zero extra | Low (timing visible to provider) |
+| `balanced` | Dummy payloads ignored locally | Not qualified | No metadata-privacy guarantee; timing remains visible to provider |
 | `private` | Client discards dummy payloads locally | Not qualified | No traffic-pattern or metadata-privacy guarantee |
 | `paranoid` | Client invokes relay-connection callback for dummy payloads | Not qualified | No traffic-pattern or metadata-privacy guarantee |
 
