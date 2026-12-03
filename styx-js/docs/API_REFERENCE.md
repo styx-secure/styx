@@ -397,7 +397,7 @@ await restoredLedger.restoreIdentity({
 - Shamir splitting uses GF(256) arithmetic (Galois Field).
 - Shares are serialized as `styx-share-v1:{index}:{base64_data}`.
 - The threshold is the minimum number of shares needed for reconstruction.
-- After restore, the `KeyBackup` service verifies the reconstructed key by re-deriving the public key and checking it matches.
+- `KeyBackup.verifyShares` reconstructs the secret bytes, derives a keypair and checks 32-byte public-key length; neither `restoreIdentity` nor `verifyShares` compares the result with an expected identity.
 
 ### 3.9 Chain Validation
 

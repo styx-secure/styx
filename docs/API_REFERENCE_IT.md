@@ -705,7 +705,7 @@ Future<void> blessNewDevice({required StyxPublicKey newPublicKey})
 
 ##### `checkMigrationStatus()`
 
-> Restituisce lo stato corrente di qualsiasi migrazione dispositivo in corso.
+> La firma seguente è storica. Il metodo Dart corrente richiede un argomento `StyxPublicKey` e restituisce `Future<bool>` interrogando solo il trust store locale, non uno stato `MigrationState` o una conferma remota.
 
 ```dart
 Future<MigrationState> checkMigrationStatus()
