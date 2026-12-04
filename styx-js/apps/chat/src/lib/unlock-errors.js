@@ -15,7 +15,8 @@ const OPENMLS_INCOMPATIBLE_ACTIONS = Object.freeze([
 ]);
 
 // No VAULT_* codes in this map, deliberately: the runtime unlock path uses
-// EncryptedKeyStore, which throws plain Errors without a code, and the coded
+// EncryptedKeyStore, which uses IDENTITY_* codes plus a legacy password error;
+// the coded
 // vault modules are not runtime-integrated — the Blocco 3 CI gate forbids
 // their identifiers in the production bundle. The PR that wires the vault in
 // (and revises that gate) will extend this map to the vault codes.
@@ -24,6 +25,12 @@ const STATE_DAMAGED =
 const STATE_FROM_OTHER_BUILD =
   'Lo stato delle conversazioni è stato salvato da una versione dell’app diversa e non è utilizzabile da questa build.';
 const MESSAGES = Object.freeze({
+  IDENTITY_PASSWORD_POLICY:
+    'Password non valida: per una nuova identità usa 15–1024 caratteri Unicode validi, non soltanto spazi. Per lo sblocco usa la password originale (massimo 1024 caratteri).',
+  IDENTITY_RECORD_INVALID:
+    'Il record locale della chiave d’identità non è supportato o è danneggiato. Nessun dato è stato riscritto; conserva una copia prima di qualsiasi ripristino.',
+  IDENTITY_SECRET_INVALID:
+    'La chiave d’identità non ha un formato supportato. Nessun dato è stato riscritto.',
   // MLS state envelope (fail-closed unlock path)
   MLS_STATE_INVALID: STATE_DAMAGED,
   MLS_STATE_CORRUPTED: STATE_DAMAGED,
