@@ -108,7 +108,7 @@ jobs:
           pin=$(grep -oE 'OPENMLS_COMMIT="\$\{1:-[0-9a-f]{40}\}"' build.sh | grep -oE '[0-9a-f]{40}' | head -1)
           [ -n "$pin" ] || { echo "::error::could not read OPENMLS_COMMIT pin"; exit 1; }
           grep -q "$pin" PROVENANCE.md || { echo "::error::pin not documented"; exit 1; }
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '20'
       - name: Adversarial parser + MLS round-trip tests
@@ -176,7 +176,7 @@ jobs:
           [ -n "$image" ] && [ -n "$wp_sha" ] || { echo "::error::could not read pins"; exit 1; }
           grep -qF "$image" PROVENANCE.md && grep -qF "$wp_sha" PROVENANCE.md
           grep -qF "$image" ../openmls-wasm/build.sh && grep -qF "$wp_sha" ../openmls-wasm/build.sh
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '20'
       - name: KAT + bounds + anti-allocation
