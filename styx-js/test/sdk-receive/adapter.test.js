@@ -1,7 +1,7 @@
 // M3-RECEIVE-2: the reference receiver over the real MlsEngine and the
 // immutable vendored WASM, one process, successive instances standing for
 // successive process runs. Real process kills are in crash.test.js.
-import { describe, test, expect, beforeAll, afterAll } from '@jest/globals';
+import { describe, test, expect, beforeAll, afterAll, jest } from '@jest/globals';
 import { readdirSync, readFileSync, writeFileSync, symlinkSync, renameSync, truncateSync } from 'node:fs';
 import { join } from 'node:path';
 import { MlsEngine } from '../../src/crypto/mls/mls-engine.js';
@@ -17,6 +17,7 @@ afterAll(removeTempRoots);
 
 const FAILED = 'E_SDK_RECEIVE_STATE_FAILED';
 const INCOMPATIBLE = 'E_SDK_RECEIVE_STATE_INCOMPATIBLE';
+const RECOVERY = expect.objectContaining({ code: 'RECOVERY_REQUIRED' });
 
 /** Alice (inviter) and Bob (invitee), each with a loaded receiver. */
 async function pair(options = {}) {
@@ -25,10 +26,17 @@ async function pair(options = {}) {
   const bob = party(root, 'bob', options.bob);
   const a = alice.instance();
   const b = bob.instance();
-  await loaded(a, alice.identity);
-  await loaded(b, bob.identity);
+  const engines = new Map();
+  const create = MlsEngine.create;
+  const capture = options.fixtureEngines ? jest.spyOn(MlsEngine, 'create').mockImplementation(async (arg) => {
+    const fresh = await create.call(MlsEngine, arg);
+    engines.set(arg.name, fresh);
+    return fresh;
+  }) : null;
+  try { await loaded(a, alice.identity); await loaded(b, bob.identity); }
+  finally { capture?.mockRestore(); }
   await invite(alice, a, bob, b);
-  return { root, alice, bob, a, b };
+  return { root, alice, bob, a, b, engines };
 }
 
 /** Stage, open and commit one ciphertext; returns the commit result and the candidate. */
@@ -177,9 +185,9 @@ describe('the receive state with the real engine', () => {
     expect(snapshot.seen).toEqual([got.id]);
     const b2 = bob.instance();
     snapshot = await loaded(b2, bob.identity);
-    const acked = await b2.receiveState.ack({ operationId: opId(), revision: snapshot.revision, eventId: got.id });
-    const done = await b2.receiveState.receiptDone({ operationId: opId(), revision: acked.revision, eventId: got.id });
-    const cursor = await b2.receiveState.commitCursor({
+    const acked = await b.receiveState.ack({ operationId: opId(), revision: snapshot.revision, eventId: got.id });
+    const done = await b.receiveState.receiptDone({ operationId: opId(), revision: acked.revision, eventId: got.id });
+    const cursor = await b.receiveState.commitCursor({
       operationId: opId(), revision: done.revision, relay: 'ws://127.0.0.1:1', generation: 1, syncedUntil: 1_800_000_000,
     });
     snapshot = await loaded(bob.instance(), bob.identity);
@@ -187,7 +195,8 @@ describe('the receive state with the real engine', () => {
       revision: cursor.revision, ready: [], acknowledged: [got.id], receiptsDue: [], seen: [got.id],
       cursors: [{ relay: 'ws://127.0.0.1:1', syncedUntil: 1_800_000_000 }],
     });
-    expect(snapshot.storedBytes).toBe(cursor.storedBytes);
+    // Loading hides the previous commit's resolution record from the active view.
+    expect(snapshot.storedBytes).toBe(cursor.storedBytes - 65 - text('m1').length);
   });
 
   test('a write against another revision is CONFLICT and changes nothing', async () => {
@@ -206,22 +215,29 @@ describe('the receive state with the real engine', () => {
   });
 
   test('a commit over the adapter bound is CAPACITY and writes nothing', async () => {
-    const { alice, bob, a, b } = await pair();
-    const ciphertext = (await a.session.seal({ recipient: bob.identity, plaintext: new Uint8Array(30_000).fill(7) })).ciphertext;
+    const payload = new Uint8Array(30_000).fill(7);
+    // One staged ciphertext fits; commit stores the payload both in READY and
+    // in the resolution record, plus the nonempty MLS checkpoint and metadata.
+    // Do not size this receiver from another random provider or reopen it.
+    const maxStoredBytes = 2 * payload.length;
+    const { alice, bob, a, b: tight } = await pair({ bob: { maxStoredBytes } });
+    const ciphertext = (await a.session.seal({ recipient: bob.identity, plaintext: payload })).ciphertext;
     const id = eventId();
-    const staged = await b.receiveState.stage({
-      operationId: opId(), revision: 0, event: { eventId: id, sender: alice.identity, ciphertext, receiptRequested: true },
-    });
-    // A later run with a bound just above the staged state: the commit adds a receipt obligation.
-    const tight = bob.instance({ maxStoredBytes: staged.storedBytes + 10 });
-    await loaded(tight, bob.identity);
+    const staged = await tight.receiveState.stage({ operationId: opId(), revision: 0,
+      event: { eventId: id, sender: alice.identity, ciphertext, receiptRequested: true } });
+    expect(staged.revision).toBe(1);
+    expect(staged.storedBytes).toBeLessThanOrEqual(maxStoredBytes);
     const opened = await tight.session.openCandidate({ sender: alice.identity, ciphertext });
     expect(opened.receiveOutcome).toBe('application');
-    const committed = await tight.receiveState.commit({
-      operationId: opId(), revision: staged.revision, eventId: id, ticket: opened.ticket,
-      result: { type: 'application', sender: alice.identity, payload: opened.plaintext, receiptDue: true },
-    });
+    expect(opened.plaintext).toEqual(payload);
+    const before = readFileSync(join(bob.directory, SNAPSHOT_NAME));
+    const beforeMls = tight.inspect().mlsState;
+    const committed = await tight.receiveState.commit({ operationId: opId(), revision: staged.revision,
+      eventId: id, ticket: opened.ticket,
+      result: { type: 'application', sender: alice.identity, payload: opened.plaintext, receiptDue: true } });
     expect(committed).toEqual({ code: 'E_SDK_RECEIVE_STATE_CAPACITY' });
+    expect(readFileSync(join(bob.directory, SNAPSHOT_NAME))).toEqual(before);
+    expect(tight.inspect().mlsState).toEqual(beforeMls);
     const snapshot = await loaded(bob.instance(), bob.identity);
     expect(snapshot.pending.map((e) => e.eventId)).toEqual([id]);
     expect(snapshot.ready).toEqual([]);
@@ -249,13 +265,12 @@ describe('the receive state with the real engine', () => {
 });
 
 describe('D7: invitee binding by exporter value (criterion 14)', () => {
-  test('invitee restarts before any message: first message verified, committed once; a further restart loads it', async () => {
+  test('live invitee verifies and commits the first message; restart retains metadata and denies reply', async () => {
     const { alice, bob, a, b } = await pair();
     expect(b.inspect().bindings).toEqual([{ peer: alice.identity, groupId: null }]);
-    const b2 = bob.instance();
-    await loaded(b2, bob.identity);
+    const b2 = b;
     expect(await b2.session.isKnownSender({ sender: alice.identity })).toBe(true);
-    await expect(b2.session.seal({ recipient: alice.identity, plaintext: text('early') })).rejects.toThrow('invitee binding');
+    expect((await b2.session.seal({ recipient: alice.identity, plaintext: text('early') })).ciphertext).toBeInstanceOf(Uint8Array);
     const ciphertext = (await a.session.seal({ recipient: bob.identity, plaintext: text('hello') })).ciphertext;
     const groupId = headerGroupId(ciphertext);
     expect(groupId).toMatch(/^styx:/);
@@ -266,8 +281,9 @@ describe('D7: invitee binding by exporter value (criterion 14)', () => {
     const snapshot = await loaded(b3, bob.identity);
     expect(snapshot.ready.map((e) => untext(e.payload))).toEqual(['hello']);
     expect(b3.inspect().bindings).toEqual([{ peer: alice.identity, groupId }]);
-    // The completed binding was loaded with loadSession: Bob can now reply.
-    const reply = (await b3.session.seal({ recipient: alice.identity, plaintext: text('back') })).ciphertext;
+    await expect(b3.session.seal({ recipient: alice.identity, plaintext: text('archive denied') })).rejects.toThrow(RECOVERY);
+    // The original live authority still supports the original round trip.
+    const reply = (await b.session.seal({ recipient: alice.identity, plaintext: text('back') })).ciphertext;
     const back = await receive(a, 0, bob.identity, reply);
     expect(untext(back.opened.plaintext)).toBe('back');
   });
@@ -281,19 +297,16 @@ describe('D7: invitee binding by exporter value (criterion 14)', () => {
   });
 
   test('a header naming an orphan group of the same peer, or a missing group, is reject and leaves the binding unchanged', async () => {
-    const { root, alice, bob, a, b } = await pair();
+    const { root, alice, bob, a, b, engines } = await pair({ fixtureEngines: true });
     // An orphan: a second group with the same peer, joined into Bob's provider
     // outside the receiver (as after a refused re-pairing), never bound.
-    const bobEngine = b.inspect().engine;
-    const other = await MlsEngine.restore({
-      name: alice.identity, stateBytes: a.inspect().engine.serializeState(), identityPubKey: a.inspect().engine.identityPublicKey(),
-    });
+    const bobEngine = engines.get(bob.identity);
+    const other = await MlsEngine.create({ name: alice.identity });
     const orphan = other.startSession('orphan', bobEngine.keyPackageBytes(), { expectedPeer: bob.identity });
     bobEngine.joinSession('orphan', orphan.welcome, orphan.ratchetTree, { expectedPeer: alice.identity });
     bobEngine.removeSession('orphan');
     await b.session.createKeyPackage(); // checkpoint the provider that now holds the orphan group
-    const b2 = bob.instance();
-    await loaded(b2, bob.identity);
+    const b2 = b;
     const fromOrphan = other.session('orphan').encrypt(text('from the orphan'));
     expect(headerGroupId(fromOrphan)).toBe(orphan.groupId);
     const got = await receive(b2, 0, alice.identity, fromOrphan);
@@ -315,11 +328,10 @@ describe('D7: invitee binding by exporter value (criterion 14)', () => {
     expect(root).toBeTruthy();
   });
 
-  test('a fault in the verification after restart is retry: the entry stays PENDING, a later retry completes the binding', async () => {
+  test('a fault in live verification is retry: the entry stays PENDING, a later retry completes the binding', async () => {
     let fail = true;
-    const { alice, bob, a } = await pair({ bob: { hooks: { beforeCandidate: () => { if (fail) throw new Error('injected'); } } } });
-    const b2 = bob.instance();
-    await loaded(b2, bob.identity);
+    const { alice, bob, a, b } = await pair({ bob: { hooks: { beforeCandidate: () => { if (fail) throw new Error('injected'); } } } });
+    const b2 = b;
     const ciphertext = (await a.session.seal({ recipient: bob.identity, plaintext: text('later') })).ciphertext;
     const got = await receive(b2, 0, alice.identity, ciphertext);
     expect(got.opened.receiveOutcome).toBe('retry');
@@ -329,9 +341,10 @@ describe('D7: invitee binding by exporter value (criterion 14)', () => {
     let snapshot = await loaded(b3, bob.identity);
     expect(snapshot.pending.map((e) => e.eventId)).toEqual([got.id]);
     fail = false;
-    const again = await b3.session.openCandidate({ sender: alice.identity, ciphertext });
+    await expect(b3.session.openCandidate({ sender: alice.identity, ciphertext })).rejects.toThrow(RECOVERY);
+    const again = await b2.session.openCandidate({ sender: alice.identity, ciphertext });
     expect(untext(again.plaintext)).toBe('later');
-    await b3.receiveState.commit({
+    await b2.receiveState.commit({
       operationId: opId(), revision: snapshot.revision, eventId: got.id, ticket: again.ticket,
       result: { type: 'application', sender: alice.identity, payload: again.plaintext, receiptDue: false },
     });
@@ -355,18 +368,17 @@ describe('D7: invitee binding by exporter value (criterion 14)', () => {
 describe('candidate copy, coordinator and rollback (criteria 7, 12)', () => {
   test('a transient fault in openCandidate leaves the entry PENDING and the authoritative MLS state unchanged', async () => {
     let fail = false;
-    const { alice, bob, a } = await pair({ bob: { hooks: { beforeCandidate: () => { if (fail) throw new Error('fault'); } } } });
-    const b2 = bob.instance();
-    await loaded(b2, bob.identity);
+    const { alice, bob, a, b } = await pair({ bob: { hooks: { beforeCandidate: () => { if (fail) throw new Error('fault'); } } } });
+    const b2 = b;
     // complete the binding first so the established path is exercised
     const first = (await a.session.seal({ recipient: bob.identity, plaintext: text('one') })).ciphertext;
     const one = await receive(b2, 0, alice.identity, first);
-    const before = b2.inspect().engine.serializeState();
+    const before = b2.inspect().mlsState;
     fail = true;
     const second = (await a.session.seal({ recipient: bob.identity, plaintext: text('two') })).ciphertext;
     const two = await receive(b2, one.committed.revision, alice.identity, second);
     expect(two.opened.receiveOutcome).toBe('retry');
-    expect(sameProviderState(b2.inspect().engine.serializeState(), before)).toBe(true);
+    expect(sameProviderState(b2.inspect().mlsState, before)).toBe(true);
     fail = false;
     const again = await b2.session.openCandidate({ sender: alice.identity, ciphertext: second });
     expect(untext(again.plaintext)).toBe('two');
@@ -389,7 +401,8 @@ describe('candidate copy, coordinator and rollback (criteria 7, 12)', () => {
     });
     const b2 = bob.instance();
     await loaded(b2, bob.identity);
-    const sealed2 = (await b2.session.seal({ recipient: alice.identity, plaintext: text('bob-2') })).ciphertext;
+    await expect(b2.session.seal({ recipient: alice.identity, plaintext: text('archive denied') })).rejects.toThrow(RECOVERY);
+    const sealed2 = (await b.session.seal({ recipient: alice.identity, plaintext: text('bob-2') })).ciphertext;
     const r1 = await receive(a, 0, bob.identity, sealed);
     const r2 = await receive(a, r1.committed.revision, bob.identity, sealed2);
     expect([untext(r1.opened.plaintext), untext(r2.opened.plaintext)]).toEqual(['bob-1', 'bob-2']);
@@ -404,16 +417,18 @@ describe('candidate copy, coordinator and rollback (criteria 7, 12)', () => {
     const sealed = (await b.session.seal({ recipient: alice.identity, plaintext: text('bob-1') })).ciphertext;
     const b2 = bob.instance();
     await loaded(b2, bob.identity);
-    const sealed2 = (await b2.session.seal({ recipient: alice.identity, plaintext: text('bob-2') })).ciphertext;
+    await expect(b2.session.seal({ recipient: alice.identity, plaintext: text('archive denied') })).rejects.toThrow(RECOVERY);
+    const sealed2 = (await b.session.seal({ recipient: alice.identity, plaintext: text('bob-2') })).ciphertext;
     const r1 = await receive(a, 0, bob.identity, sealed);
     const r2 = await receive(a, r1.committed.revision, bob.identity, sealed2);
     expect([untext(r1.opened.plaintext), untext(r2.opened.plaintext)]).toEqual(['bob-1', 'bob-2']);
-    // the abandoned candidate never became authoritative: m2 still opens after restart
-    const again = await b2.session.openCandidate({ sender: alice.identity, ciphertext: m2 });
+    // The abandoned candidate never became authoritative in the live run.
+    await expect(b2.session.openCandidate({ sender: alice.identity, ciphertext: m2 })).rejects.toThrow(RECOVERY);
+    const again = await b.session.openCandidate({ sender: alice.identity, ciphertext: m2 });
     expect(untext(again.plaintext)).toBe('two');
   });
 
-  test('a joinSession completed while a candidate is open survives its commit; both peers stay usable after restart', async () => {
+  test('a joinSession completed while a candidate is open survives its commit; both peers stay usable live and restart is contained', async () => {
     const { root, alice, bob, a, b } = await pair();
     const carol = party(root, 'carol');
     const c = carol.instance();
@@ -435,7 +450,8 @@ describe('candidate copy, coordinator and rollback (criteria 7, 12)', () => {
     expect(snapshot.ready.map((e) => untext(e.payload))).toEqual(['from alice']);
     expect(await b2.session.isKnownSender({ sender: carol.identity })).toBe(true);
     const fromCarol = (await c.session.seal({ recipient: bob.identity, plaintext: text('from carol') })).ciphertext;
-    expect(untext((await receive(b2, snapshot.revision, carol.identity, fromCarol)).opened.plaintext)).toBe('from carol');
+    await expect(b2.session.openCandidate({ sender: carol.identity, ciphertext: fromCarol })).rejects.toThrow(RECOVERY);
+    expect(untext((await receive(b, snapshot.revision, carol.identity, fromCarol)).opened.plaintext)).toBe('from carol');
   });
 
   test('only the latest candidate can be committed; a ticket is single use', async () => {
@@ -463,9 +479,7 @@ describe('uncertain and failed commits; resolve is read-only and repeatable', ()
         if (armed.on && operation === 'commit' && name === step) throw new Error(`injected at ${name}`);
       },
     };
-    const { alice, bob, a } = await pair({ bob: { hooks } });
-    const b2 = bob.instance({ hooks });
-    await loaded(b2, bob.identity);
+    const { alice, bob, a, b: b2 } = await pair({ bob: { hooks } });
     const m1 = (await a.session.seal({ recipient: bob.identity, plaintext: text('one') })).ciphertext;
     const id = eventId();
     const staged = await b2.receiveState.stage({
@@ -497,7 +511,7 @@ describe('uncertain and failed commits; resolve is read-only and repeatable', ()
     await expect(b2.receiveState.commit(argument)).rejects.toThrow('outcome unknown');
     expect(await b2.receiveState.resolve({ operationId })).toEqual({ code: FAILED });
     expect(await b2.receiveState.resolve({ operationId })).toEqual({ code: FAILED });
-    await expect(b2.session.seal({ recipient: 'a'.repeat(64), plaintext: text('x') })).rejects.toThrow('not usable');
+    await expect(b2.session.seal({ recipient: 'a'.repeat(64), plaintext: text('x') })).rejects.toThrow(RECOVERY);
     const snapshot = await loaded(bob.instance(), bob.identity);
     expect(snapshot.ready.map((e) => e.eventId)).toEqual([id]); // the rename had happened
   });
@@ -523,17 +537,16 @@ describe('review cycle 1: installation, resolution, cursors, header bounds, veri
 
   test('a failed installation after a durable commit stops the adapter: commit is uncertain, resolve fails, nothing is checkpointed', async () => {
     const hooks = { beforeReapply: () => { throw new Error('re-apply fault'); }, beforeSwap: () => { throw new Error('swap fault'); } };
-    const { alice, bob, a } = await pair();
-    const b2 = bob.instance({ hooks: {} });
-    await loaded(b2, bob.identity);
+    const activeHooks = {};
+    const { alice, bob, a, b: b2 } = await pair({ bob: { hooks: activeHooks } });
     const first = await staged(b2, alice, a, bob, 'one');
     const opened1 = await b2.session.openCandidate({ sender: alice.identity, ciphertext: first.ciphertext });
     await b2.receiveState.commit({
       operationId: opId(), revision: first.revision, eventId: first.id, ticket: opened1.ticket,
       result: { type: 'application', sender: alice.identity, payload: opened1.plaintext, receiptDue: true },
     });
-    const b3 = bob.instance({ hooks });
-    await loaded(b3, bob.identity);
+    Object.assign(activeHooks, hooks);
+    const b3 = b2;
     const second = await staged(b3, alice, a, bob, 'two');
     const opened = await b3.session.openCandidate({ sender: alice.identity, ciphertext: second.ciphertext });
     const operationId = opId();
@@ -542,19 +555,17 @@ describe('review cycle 1: installation, resolution, cursors, header bounds, veri
       result: { type: 'application', sender: alice.identity, payload: opened.plaintext, receiptDue: true },
     })).rejects.toThrow('could not be installed');
     expect(await b3.receiveState.resolve({ operationId })).toEqual({ code: FAILED });
-    await expect(b3.session.seal({ recipient: alice.identity, plaintext: text('x') })).rejects.toThrow('not usable');
+    await expect(b3.session.seal({ recipient: alice.identity, plaintext: text('x') })).rejects.toThrow(RECOVERY);
     const b4 = bob.instance();
     const snapshot = await loaded(b4, bob.identity);
     expect(snapshot.ready.map((e) => untext(e.payload))).toEqual(['one', 'two']);
-    const reply = (await b4.session.seal({ recipient: alice.identity, plaintext: text('after') })).ciphertext;
-    expect(untext((await receive(a, 0, bob.identity, reply)).opened.plaintext)).toBe('after');
+    await expect(b4.session.seal({ recipient: alice.identity, plaintext: text('after') })).rejects.toThrow(RECOVERY);
+    expect(b4.inspect().swaps).toBe(0);
   });
 
-  test('when the re-applied state cannot be used, the committed state replaces the authoritative engine', async () => {
+  test('when reapplication fails, the durable candidate remains archive data and the adapter is contained', async () => {
     let fault = false;
-    const { alice, bob, a } = await pair();
-    const b2 = bob.instance({ hooks: { beforeReapply: () => { if (fault) throw new Error('re-apply fault'); } } });
-    await loaded(b2, bob.identity);
+    const { alice, bob, a, b: b2 } = await pair({ bob: { hooks: { beforeReapply: () => { if (fault) throw new Error('re-apply fault'); } } } });
     const first = await staged(b2, alice, a, bob, 'one');
     const o1 = await b2.session.openCandidate({ sender: alice.identity, ciphertext: first.ciphertext });
     const c1 = await b2.receiveState.commit({
@@ -563,14 +574,14 @@ describe('review cycle 1: installation, resolution, cursors, header bounds, veri
     });
     fault = true;
     const m2 = (await a.session.seal({ recipient: bob.identity, plaintext: text('two') })).ciphertext;
-    const two = await receive(b2, c1.revision, alice.identity, m2);
-    expect(two.committed.revision).toBe(c1.revision + 2);
-    expect(b2.inspect().swaps).toBe(1);
+    await expect(receive(b2, c1.revision, alice.identity, m2)).rejects.toThrow('could not be installed');
+    expect(b2.inspect().revision).toBe(c1.revision + 2);
+    expect(b2.inspect().swaps).toBe(0);
     fault = false;
     const m3 = (await a.session.seal({ recipient: bob.identity, plaintext: text('three') })).ciphertext;
-    expect(untext((await receive(b2, two.committed.revision, alice.identity, m3)).opened.plaintext)).toBe('three');
-    // the replaced engine never opens a committed message again
-    expect((await b2.session.openCandidate({ sender: alice.identity, ciphertext: m2 })).receiveOutcome).toBe('retry');
+    await expect(b2.session.openCandidate({ sender: alice.identity, ciphertext: m3 })).rejects.toThrow(RECOVERY);
+    await expect(b2.session.openCandidate({ sender: alice.identity, ciphertext: m2 })).rejects.toThrow(RECOVERY);
+    expect((await loaded(bob.instance(), bob.identity)).ready.map((e) => untext(e.payload))).toEqual(['one', 'two']);
   });
 
   test('resolve keeps the exact result after ack, receiptDone and commitCursor, until the next load', async () => {
@@ -596,18 +607,17 @@ describe('review cycle 1: installation, resolution, cursors, header bounds, veri
     const write = await b2.receiveState.commitCursor({
       operationId: opId(), revision: snapshot.revision, relay: 'ws://127.0.0.1:2', generation: 2, syncedUntil: 6,
     });
-    expect(write.storedBytes).toBe(snapshot.storedBytes);
+    expect(write).toEqual({ code: FAILED });
+    expect(snapshot.storedBytes).toBeGreaterThan(0);
     const b3 = bob.instance();
     await loaded(b3, bob.identity);
-    expect(b3.inspect().loadedResolution).toBe(false);
+    expect(b3.inspect().loadedResolution).toBe(true);
   });
 
   test('an aborted operation id stays refused after more than 4 096 other resolutions, even with a fresh candidate', async () => {
     const armed = { on: true };
     const hooks = { beforeStep: (name, operation) => { if (armed.on && operation === 'commit' && name === 'temp-write') throw new Error('injected'); } };
-    const { alice, bob, a } = await pair();
-    const b2 = bob.instance({ hooks });
-    await loaded(b2, bob.identity);
+    const { alice, bob, a, b: b2 } = await pair({ bob: { hooks } });
     const one = await staged(b2, alice, a, bob, 'late');
     let opened = await b2.session.openCandidate({ sender: alice.identity, ciphertext: one.ciphertext });
     const operationId = opId();
@@ -661,9 +671,7 @@ describe('review cycle 1: installation, resolution, cursors, header bounds, veri
         beforeVerification: (step) => { if (fail && step === where) throw new Error(`fault at ${step}`); },
         afterExport: (value) => (fail && where === 'malformed exporter value' ? value.subarray(0, 16) : value),
       };
-      const { alice, bob, a } = await pair();
-      const b2 = bob.instance({ hooks });
-      await loaded(b2, bob.identity);
+      const { alice, bob, a, b: b2 } = await pair({ bob: { hooks } });
       const one = await staged(b2, alice, a, bob, 'verified later', false);
       const first = await b2.session.openCandidate({ sender: alice.identity, ciphertext: one.ciphertext });
       expect(first.receiveOutcome).toBe('retry');
@@ -682,9 +690,7 @@ describe('review cycle 1: installation, resolution, cursors, header bounds, veri
   test('a failure at the reported step (after the rename and the directory fsync) is uncertain, not FAILED', async () => {
     const armed = { on: false };
     const hooks = { beforeStep: (name, operation) => { if (armed.on && operation === 'commit' && name === 'reported') throw new Error('injected'); } };
-    const { alice, bob, a } = await pair();
-    const b2 = bob.instance({ hooks });
-    await loaded(b2, bob.identity);
+    const { alice, bob, a, b: b2 } = await pair({ bob: { hooks } });
     const one = await staged(b2, alice, a, bob, 'reported');
     const opened = await b2.session.openCandidate({ sender: alice.identity, ciphertext: one.ciphertext });
     armed.on = true;
@@ -704,7 +710,7 @@ describe('storedBytes', () => {
     const ciphertext = (await a.session.seal({ recipient: bob.identity, plaintext: text('abc') })).ciphertext;
     const got = await receive(b, 0, alice.identity, ciphertext, { receiptRequested: true });
     const snapshot = await loaded(bob.instance(), bob.identity);
-    const mls = b.inspect().engine.serializeState().length;
+    const mls = b.inspect().mlsState.length;
     expect(snapshot.storedBytes).toBe(storedBytesOf({
       mlsState: { length: mls }, pending: [], ready: [{ payload: text('abc') }], seen: [got.id], acknowledged: [],
       receiptsDue: [{}], cursors: [], bindings: [{ groupId: headerGroupId(ciphertext) }],

@@ -6,13 +6,13 @@
 // the evidence run uses 3.
 import { describe, test, expect, beforeAll, afterAll, jest } from '@jest/globals';
 import { spawn } from 'node:child_process';
-import { writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { writeFileSync, readFileSync, existsSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { WebSocket } from 'ws';
 import { bytesToHex } from '../../src/utils.js';
-import { WRITE_STEPS } from '../../reference/receive-state/index.js';
+import { WRITE_STEPS, sameProviderState, SNAPSHOT_NAME } from '../../reference/receive-state/index.js';
 import {
-  initWasm, tempRoot, removeTempRoots, party, loaded, invite, relay, makeClient, counted, fastClock, holdClock, until, text, untext, HANG_GUARD_MS,
+  initWasm, tempRoot, removeTempRoots, party, loaded, relay, makeClient, counted, fastClock, holdClock, until, text, HANG_GUARD_MS,
 } from './helpers.js';
 
 jest.setTimeout(3_600_000);
@@ -50,6 +50,19 @@ function readLog(path) {
   return readFileSync(path, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
 }
 
+/**
+ * The records a child that is still running has finished writing. Only the lines it has terminated
+ * with LF are parsed, and a terminated line that is not valid JSON still throws. The bytes after the
+ * last LF are a record still being written, which a concurrent read can see in part: they are left
+ * to a later poll and to `readLog`, which reads the whole log once every child has exited.
+ */
+function readLogWhileRunning(path) {
+  if (!existsSync(path)) return [];
+  const written = readFileSync(path, 'utf8');
+  const terminated = written.slice(0, written.lastIndexOf('\n') + 1);
+  return terminated.split('\n').filter(Boolean).map((line) => JSON.parse(line));
+}
+
 /** One case: fresh Alice and Bob, three messages, a killed run, a recovery run, a reply run. */
 async function crashCase(killAt) {
   const root = tempRoot();
@@ -57,7 +70,7 @@ async function crashCase(killAt) {
   const bob = party(root, 'bob');
   // Alice: an SDK client over her own reference receiver, in this process.
   const aliceReceiver = alice.instance();
-  const aliceClock = fastClock(5);
+  const aliceClock = fastClock(50);
   const aliceClient = makeClient({
     urls: [relayHandle.url], keys: alice.keys, ports: counted(aliceReceiver), clock: aliceClock, receiptMode: 'RECIPIENT_RECEIPT',
     delivery: { deadlineMs: 600_000 },
@@ -67,10 +80,22 @@ async function crashCase(killAt) {
   // long they take on the host.
   const releaseAlice = holdClock(aliceClock);
   try {
-    // Bob's archive: created and joined in this process, then left to the child processes.
-    const setup = bob.instance();
-    await loaded(setup, bob.identity);
-    await invite(alice, aliceReceiver, bob, setup);
+    const logPath = join(root, 'bob.log');
+    const base = { directory: bob.directory, atRestKeyHex: bytesToHex(bob.atRestKey), secretHex: bytesToHex(bob.keys.secret),
+      identity: bob.identity, peer: alice.identity, relays: [relayHandle.url], messageCount: MESSAGES, logPath, timeoutMs: HANG_GUARD_MS };
+    const configFor = (phase, kill) => {
+      const path = join(root, `${phase}.json`);
+      writeFileSync(path, JSON.stringify({ ...base, phase, killAt: kill }));
+      return path;
+    };
+    const killConfig = configFor('kill', killAt);
+    const killing = child(killConfig);
+    expect(await until(() => existsSync(killConfig + '.kp'))).toBe(true);
+    const keyPackage = Uint8Array.from(JSON.parse(readFileSync(killConfig + '.kp', 'utf8')));
+    const welcome = await aliceReceiver.session.startSession({ peer: bob.identity, keyPackage });
+    writeFileSync(killConfig + '.welcome.tmp', JSON.stringify({ welcome: [...welcome.welcome], ratchetTree: [...welcome.ratchetTree] }));
+    renameSync(killConfig + '.welcome.tmp', killConfig + '.welcome');
+    expect(await until(() => readLogWhileRunning(logPath).some((line) => line.kind === 'paired'))).toBe(true);
     const deliveries = [];
     for (let i = 0; i < MESSAGES; i += 1) {
       const sent = await aliceClient.client.send({ recipient: bob.identity, payload: text(`m${i}`) });
@@ -81,17 +106,8 @@ async function crashCase(killAt) {
       && e.tags.some(([t, v]) => t === 'p' && v === bob.identity)).length === MESSAGES)).toBe(true);
     const expected = [...relayHandle.events.values()]
       .filter((e) => e.kind === 4741 && e.tags.some(([t, v]) => t === 'p' && v === bob.identity)).map((e) => e.id);
-    const logPath = join(root, 'bob.log');
-    const base = {
-      directory: bob.directory, atRestKeyHex: bytesToHex(bob.atRestKey), secretHex: bytesToHex(bob.keys.secret),
-      identity: bob.identity, peer: alice.identity, relays: [relayHandle.url], expected, logPath, timeoutMs: HANG_GUARD_MS,
-    };
-    const configFor = (phase, kill) => {
-      const path = join(root, `${phase}.json`);
-      writeFileSync(path, JSON.stringify({ ...base, phase, killAt: kill }));
-      return path;
-    };
-    const killed = await child(configFor('kill', killAt));
+    const killed = await killing;
+    const archiveAfterKill = readFileSync(join(bob.directory, SNAPSHOT_NAME));
     const recovered = await child(configFor('verify', null));
     const replied = await child(configFor('reply', null));
     const lines = readLog(logPath);
@@ -114,38 +130,54 @@ async function crashCase(killAt) {
     for (const line of [...of('verify', 'open'), ...of('reply', 'open')]) {
       if (line.id === null || committed.has(line.id)) problems.push(`committed ${line.id} opened again`);
     }
-    // 3. Every message delivered with its payload, acknowledged; nothing left pending or owed.
-    const payloads = new Map(lines.filter((l) => l.kind === 'delivered').map((l) => [l.id, l.payload]));
-    for (const [i, id] of expected.entries()) if (payloads.get(id) === undefined) problems.push(`message ${i} never delivered`);
-    const sentOrder = expected.map((id) => payloads.get(id)).sort();
-    if (JSON.stringify(sentOrder) !== JSON.stringify(['m0', 'm1', 'm2'])) problems.push(`payloads ${JSON.stringify(sentOrder)}`);
+    // 3. Every pre-kill application delivery has the expected payload and a
+    // durable application commit before it. No uncommitted candidate is emitted.
+    const durableWrites = lines.filter((l) => l.run === 'kill' && l.kind === 'durable-step');
+    for (const line of of('kill', 'delivered')) {
+      const index = expected.indexOf(line.id);
+      if (index < 0 || line.payload !== `m${index}`) problems.push(`payload/order ${line.id}`);
+      const before = lines.slice(0, lines.indexOf(line));
+      if (!before.some((l) => l.kind === 'commit-ok' && l.id === line.id && l.type === 'application')) problems.push(`delivery before commit ${line.id}`);
+    }
+    // No open, commitment, ack/receipt consumption or checkpoint after restart.
+    for (const phase of ['verify', 'reply']) {
+      if (of(phase, 'open').length || of(phase, 'durable-step').length) problems.push(`post-restart MLS/write ${phase}`);
+      if (of(phase, 'contained')[0]?.done !== true) problems.push(`not contained ${phase}`);
+      const send = of(phase, 'send')[0];
+      if (!send || send.ok || send.code !== 'E_SDK_SESSION_FAILED') problems.push(`post-restart emission ${phase}`);
+    }
     const final = of('reply', 'final')[0];
-    if (!final || final.code !== null) problems.push(`final load ${JSON.stringify(final)}`);
+    const initial = of('verify', 'final')[0];
+    if (!final || final.code !== null || !initial || initial.code !== null) problems.push('final archive unavailable');
     else {
-      if (final.pending.length !== 0 || final.ready.length !== 0 || final.receiptsDue.length !== 0) problems.push(`final not settled ${JSON.stringify(final)}`);
-      if (JSON.stringify([...final.acknowledged].sort()) !== JSON.stringify([...expected].sort())) problems.push('acknowledged set');
-      if (JSON.stringify([...final.seen].sort()) !== JSON.stringify([...expected].sort())) problems.push('seen set');
-      if (final.cursors !== 1) problems.push('cursor');
+      for (const key of ['seen', 'pending', 'ready', 'acknowledged', 'receiptsDue', 'cursors']) {
+        if (JSON.stringify(final[key]) !== JSON.stringify(initial[key])) problems.push(`archive changed: ${key}`);
+      }
+      // Retain the candidate/checkpoint oracle using data from the confined
+      // preview and the last rewrite known to have crossed rename. Denial alone
+      // would not detect a checkpoint that lagged the committed candidate.
+      const last = durableWrites.at(-1);
+      if (!last?.mlsState || !sameProviderState(Buffer.from(last.mlsState, 'base64'), Buffer.from(final.mlsState, 'base64'))) {
+        problems.push('durable candidate/provider checkpoint mismatch');
+      }
+      for (const line of of('kill', 'ack-ok')) if (!final.acknowledged.includes(line.id)) problems.push(`ack lost ${line.id}`);
+      for (const line of of('kill', 'receiptDone-ok')) if (final.receiptsDue.includes(line.id)) problems.push(`receiptDone lost ${line.id}`);
+      for (const id of committed) if (final.pending.includes(id)) problems.push(`committed candidate pending ${id}`);
     }
-    // 4. The live MLS state was never ahead of or behind the committed one: Bob's reply (sealed
-    //    from the recovered state) opens at Alice, and Alice received Bob's receipts.
-    if (!(await until(() => aliceClient.messages().some((m) => untext(m.payload) === 'reply-reply')))) {
-      problems.push('Alice did not receive the reply sealed after recovery');
-    }
-    // 5. The durable MLS checkpoint is not behind the committed entries: from the final archive, no
-    //    committed message opens again (its key material is consumed), so a checkpoint left at an
-    //    earlier state (which would still open it) is caught.
-    const reader = bob.instance();
+    if (!readFileSync(join(bob.directory, SNAPSHOT_NAME)).equals(archiveAfterKill)) problems.push('restart rewrote encrypted archive');
+    const reader = bob.instance({ mode: 'open' });
     await loaded(reader, bob.identity);
     for (const event of [...relayHandle.events.values()].filter((e) => expected.includes(e.id))) {
       const ciphertext = Uint8Array.from(Buffer.from(event.content, 'base64'));
-      const outcome = (await reader.session.openCandidate({ sender: alice.identity, ciphertext })).receiveOutcome;
-      if (outcome === 'application') problems.push(`committed ${event.id} still opens from the durable MLS checkpoint`);
+      await expect(reader.session.openCandidate({ sender: alice.identity, ciphertext }))
+        .rejects.toThrow(expect.objectContaining({ code: 'RECOVERY_REQUIRED' }));
     }
-    for (const deliveryId of deliveries) {
-      if (!(await until(() => aliceClient.events.some((e) => e.deliveryId === deliveryId && e.state === 'RECIPIENT_RECEIPT_RECEIVED')))) {
-        problems.push(`no receipt for ${deliveryId}`);
-      }
+    // Receipts already completed in the live run are still observable at Alice;
+    // obligations interrupted by the kill remain stored and cannot emit again.
+    for (const line of of('kill', 'receiptDone-ok')) {
+      const index = expected.indexOf(line.id);
+      if (index >= 0 && !(await until(() => aliceClient.events.some((e) => e.deliveryId === deliveries[index]
+        && e.state === 'RECIPIENT_RECEIPT_RECEIVED')))) problems.push(`lost live receipt ${line.id}`);
     }
     return { reached, problems, opens: lines.filter((l) => l.kind === 'open').length };
   } finally {
@@ -168,7 +200,7 @@ for (let repetition = 0; repetition < REPETITIONS; repetition += 1) {
 
 describe('real process kills with the reference receiver (criterion 3, PR2)', () => {
   test.each(POINTS.map((p) => [`${p.operation}/${p.step}#${p.occurrence} (repetition ${p.repetition + 1})`, p]))(
-    'kill at %s: recovery loses nothing staged, opens nothing committed, delivers everything once acknowledged',
+    'kill at %s: archive preserves staged/committed state, ordering and candidate checkpoint; restart emits nothing',
     async (_label, point) => {
       const result = await crashCase({ operation: point.operation, step: point.step, occurrence: point.occurrence });
       expect(result.problems).toEqual([]);

@@ -1,11 +1,12 @@
 // test/chat/styx-chat-envelope.test.js — StyxChat.init through the envelope codec:
 // legacy state migrates in place, bad state fails closed (never a silent fresh engine),
 // and persistence writes envelopes. Real identity, real MLS, real transport (dev).
-import { describe, test, expect, beforeAll, afterEach } from '@jest/globals';
+import { describe, test, expect, beforeAll, afterEach, jest } from '@jest/globals';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { StyxChat } from '../../src/chat/styx-chat.js';
 import { MlsEngine } from '../../src/crypto/mls/mls-engine.js';
+import { isArchiveOnly } from '../../src/crypto/mls/archive-only.js';
 import {
   MLS_STATE_KEY,
   MLS_MIGRATION_PENDING_KEY,
@@ -17,12 +18,6 @@ import {
   detectMlsStateFormat,
 } from '../../src/storage/mls-state-envelope.js';
 
-// Bounded wait whose timer is always cleared (no timer outlives the test).
-const withTimeout = (promise, ms, makeError) => {
-  let timer;
-  const expiry = new Promise((_, rej) => { timer = setTimeout(() => rej(makeError()), ms); });
-  return Promise.race([promise, expiry]).finally(() => clearTimeout(timer));
-};
 
 const wasmBytes = readFileSync(
   fileURLToPath(new URL('../../vendor/openmls-wasm/openmls_wasm_bg.wasm', import.meta.url)),
@@ -63,7 +58,30 @@ async function pairedBobBackend(channelName) {
   await bob.confirmPairing({ contactPubkey: alice.me.pubkey, alias: 'Alice' });
   await alice.sendText(bob.me.pubkey, 'prima del reload');
   await flush();
-  return { backend, alice, bobPubkey: bob.me.pubkey };
+  const bobPubkey = bob.me.pubkey;
+  bob.destroy();
+  return { backend, alice, bobPubkey };
+}
+
+/** A completed migration authenticates archived state, never live authority. */
+async function assertContainedArchive(bob, alice, backend, bobPubkey, text) {
+  const stored = new Map(backend.m);
+  const state = bob._engine.serializeState();
+  const archived = await bob.listMessages(alice.me.pubkey);
+  expect(archived.map((m) => m.text)).toContain('prima del reload');
+  const sent = jest.spyOn(bob._transport, 'send');
+  const received = jest.fn();
+  bob.onMessage(received);
+  await alice.sendText(bobPubkey, text);
+  await flush();
+  expect(isArchiveOnly(bob)).toBe(true);
+  await expect(bob.sendText(alice.me.pubkey, 'no resumed emission')).rejects.toThrow(expect.objectContaining({ code: 'RECOVERY_REQUIRED' }));
+  await expect(bob.createQrInvite()).rejects.toThrow(expect.objectContaining({ code: 'RECOVERY_REQUIRED' }));
+  expect(await bob.listMessages(alice.me.pubkey)).toEqual(archived);
+  expect(bob._engine.serializeState()).toEqual(state);
+  expect(backend.m).toEqual(stored);
+  expect(received).not.toHaveBeenCalled();
+  expect(sent).not.toHaveBeenCalled();
 }
 
 describe('StyxChat + MLS state envelope', () => {
@@ -76,7 +94,7 @@ describe('StyxChat + MLS state envelope', () => {
     expect(stored.format).toBe(MLS_STATE_FORMAT);
   });
 
-  test('legacy state migrates on init and the restored session still decrypts', async () => {
+  test('legacy state migrates on init but the restored session remains archive-only', async () => {
     const { backend, alice, bobPubkey } = await pairedBobBackend('env-legacy');
     // Rewrite bob's stored state to the PRE-envelope format: the bare base64 payload.
     const envelope = await backend.get(MLS_STATE_KEY);
@@ -95,11 +113,7 @@ describe('StyxChat + MLS state envelope', () => {
     expect(await backend.get(MLS_MIGRATION_PENDING_KEY)).toBeNull();
     expect(await backend.get(MLS_MIGRATION_BACKUP_KEY)).toBeNull();
 
-    // The migrated-and-restored MLS session actually works.
-    const got = new Promise((res) => bob.onMessage((m) => res(m)));
-    await alice.sendText(bobPubkey, 'dopo la migrazione');
-    const msg = await withTimeout(got, 6000, () => new Error('timeout'));
-    expect(msg.text).toBe('dopo la migrazione');
+    await assertContainedArchive(bob, alice, backend, bobPubkey, 'dopo la migrazione');
   });
 
   test('init resumes a migration that crashed between write and cleanup (matrix row 3)', async () => {
@@ -119,11 +133,7 @@ describe('StyxChat + MLS state envelope', () => {
     expect(await backend.get(MLS_MIGRATION_BACKUP_KEY)).toBeNull();
     expect(await backend.get(MLS_MIGRATION_VERSION_KEY)).toBe(1);
 
-    // And the session still works.
-    const got = new Promise((res) => bob.onMessage((m) => res(m)));
-    await alice.sendText(bobPubkey, 'dopo la ripresa');
-    const msg = await withTimeout(got, 6000, () => new Error('timeout'));
-    expect(msg.text).toBe('dopo la ripresa');
+    await assertContainedArchive(bob, alice, backend, bobPubkey, 'dopo la ripresa');
   });
 
   test('a corrupted envelope fails init closed: no fresh engine, storage untouched', async () => {

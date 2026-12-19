@@ -7,7 +7,7 @@
 // - one exclusive coordinator per provider serialises every port call that
 //   reads or mutates MLS or durable state;
 // - candidate-copy strategy: `openCandidate` opens on a copy of the
-//   authoritative engine restored from its serialized state; the
+//   current live authority through its confined preview operation; the
 //   authoritative engine changes only after the commit is durable;
 // - every provider mutation (`seal`, `createKeyPackage`, `startSession`,
 //   `joinSession`, an installed commit) is made durable by an atomic snapshot
@@ -19,7 +19,7 @@ import { dirname } from 'node:path';
 import { timingSafeEqual } from 'node:crypto';
 import { MlsEngine, MlsBindingError } from '../../src/crypto/mls/mls-engine.js';
 import { isMlsApplicationMessage } from '../../src/crypto/mls/mls-session.js';
-import { Group } from '../../vendor/openmls-wasm/openmls_wasm.js';
+import { assertEmissionAllowed, isArchiveOnly, markArchiveOnly, linkContainment } from '../../src/crypto/mls/archive-only.js';
 import {
   BOUNDS, SCHEMA, SCOPE, SnapshotFormatError, emptyState, openSnapshot, sealSnapshot, storedBytesOf,
 } from './format.js';
@@ -161,7 +161,8 @@ export function sameProviderState(a, b) {
  *   operation)` before each step of a snapshot rewrite; `beforeCandidate({ sender, ciphertext })` inside
  *   `openCandidate` before the copy is restored; `beforeVerification(step)` before `group-load`,
  *   `export-key` and `load-session` of the invitee verification; `afterExport(value)` may replace the
- *   exporter value; `beforeReapply()` and `beforeSwap()` inside the installation after a commit
+ *   exporter value; `beforeReapply()` inside installation after a commit.
+ *   G3 never calls the former `beforeSwap` hook: a restored candidate cannot be activated.
  * @returns {{ receiveState: object, session: object, inspect: () => object }}
  */
 export function createReferenceReceiver(options) {
@@ -196,7 +197,14 @@ export function createReferenceReceiver(options) {
   let loadedResolution = null;
   let createdArchive = false;
   let writes = 0;
-  let swaps = 0;
+  const swaps = 0;
+  let loadStarted = false;
+
+  function contain() {
+    markArchiveOnly(receiveState);
+    markArchiveOnly(session);
+    if (engine !== null) markArchiveOnly(engine);
+  }
 
   /* --- the exclusive coordinator ---------------------------------------- */
 
@@ -231,6 +239,7 @@ export function createReferenceReceiver(options) {
    * authoritative file is unchanged) or 'uncertain' (poisoned).
    */
   async function persist(next, operation) {
+    if (isArchiveOnly(receiveState)) return 'failed';
     let bytes;
     try {
       bytes = sealSnapshot(next, key);
@@ -238,10 +247,15 @@ export function createReferenceReceiver(options) {
       return 'failed';
     }
     try {
-      await writeSnapshot(directory, bytes, (step) => (hooks.beforeStep ? hooks.beforeStep(step, operation) : undefined));
+      await writeSnapshot(directory, bytes, async (step) => {
+        assertEmissionAllowed(receiveState);
+        if (hooks.beforeStep) await hooks.beforeStep(step, operation);
+        assertEmissionAllowed(receiveState);
+      });
     } catch (error) {
       if (error instanceof UncertainWriteError) {
         poisoned = true;
+        contain();
         return 'uncertain';
       }
       return 'failed';
@@ -302,6 +316,7 @@ export function createReferenceReceiver(options) {
     if (argument === null || typeof argument !== 'object' || argument.identity !== identity || argument.scope !== SCOPE) {
       return code(INCOMPATIBLE);
     }
+    if (mode === 'create' && !createdArchive && isArchiveOnly(session)) return code(FAILED);
     state = null;
     engine = null;
     poisoned = false;
@@ -313,10 +328,14 @@ export function createReferenceReceiver(options) {
       return code(FAILED);
     }
     let fileBytes;
+    let fresh = null;
     try {
       if (mode === 'create' && !createdArchive) {
+        assertEmissionAllowed(session);
         await createDirectory(directory, dirname(directory));
-        const fresh = await MlsEngine.create({ name: identity });
+        assertEmissionAllowed(session);
+        fresh = await MlsEngine.create({ name: identity, containment: session });
+        assertEmissionAllowed(session);
         mlsIdentityKey = copy(fresh.identityPublicKey());
         const initial = emptyState({ identity, mlsState: fresh.serializeState(), mlsIdentityKey });
         const written = await persist(initial, 'create');
@@ -341,7 +360,7 @@ export function createReferenceReceiver(options) {
     mlsIdentityKey = loaded.mlsIdentityKey;
     let restored;
     try {
-      restored = await restoreEngine(loaded.mlsState);
+      restored = fresh ?? await restoreEngine(loaded.mlsState);
       for (const entry of loaded.bindings) {
         if (entry.groupId === null) continue;
         const session = restored.loadSession(entry.peer, entry.groupId, { expectedPeer: entry.peer });
@@ -354,6 +373,7 @@ export function createReferenceReceiver(options) {
     state = { ...loaded, lastCommit: null };
     loadedResolution = loaded.lastCommit;
     engine = restored;
+    linkContainment(engine, session);
     generation += 1;
     return {
       schema: SCHEMA, identity, scope: SCOPE, revision: state.revision, storedBytes: storedBytesOf(state),
@@ -374,7 +394,7 @@ export function createReferenceReceiver(options) {
 
   /** Common checks of a write: `null` to proceed, or the refusal. */
   function writeGate(argument) {
-    if (!usable()) return code(FAILED);
+    if (isArchiveOnly(receiveState) || !usable()) return code(FAILED);
     if (argument === null || typeof argument !== 'object' || !HEX32.test(argument.operationId)) return code(FAILED);
     if (argument.revision !== state.revision) return code(CONFLICT);
     return null;
@@ -466,64 +486,41 @@ export function createReferenceReceiver(options) {
     }
     const { groupId } = header;
     if (bound.groupId !== null && groupId !== bound.groupId) return { outcome: 'reject' };
-    let scratch;
     try {
       if (hooks.beforeCandidate) await hooks.beforeCandidate({ sender, ciphertext: copy(ciphertext) });
-      scratch = await restoreEngine(engine.serializeState());
-    } catch {
-      return { outcome: 'retry' };
-    }
-    if (bound.groupId === null) {
-      // §12 step 2/4: the header names a candidate; only the exporter value
-      // of the stored group proves that it is the group joined for `sender`.
-      let handle;
-      try {
-        if (hooks.beforeVerification) await hooks.beforeVerification('group-load');
-        handle = Group.load(scratch.provider, groupId);
-      } catch {
-        return { outcome: 'retry' };
+      assertEmissionAllowed(session);
+      if (bound.groupId === null) {
+        for (const step of ['group-load', 'export-key']) {
+          if (hooks.beforeVerification) await hooks.beforeVerification(step);
+          assertEmissionAllowed(session);
+        }
+        // Fault hooks can perturb the recorded expected value; the actual
+        // exporter comparison remains confined inside previewApplication.
+        if (hooks.afterExport) {
+          const value = await hooks.afterExport(copy(bound.bindingValue));
+          assertEmissionAllowed(session);
+          if (!isBytes(value) || value.length !== BINDING_LENGTH) return { outcome: 'retry' };
+          if (!timingSafeEqual(value, bound.bindingValue)) return { outcome: 'reject' };
+        }
       }
-      if (handle === undefined) return { outcome: 'reject' };
-      let value;
-      try {
-        if (hooks.beforeVerification) await hooks.beforeVerification('export-key');
-        value = handle.export_key(scratch.provider, BINDING_LABEL, utf8.encode(sender), BINDING_LENGTH);
-        if (hooks.afterExport) value = await hooks.afterExport(value);
-      } catch {
-        return { outcome: 'retry' };
-      } finally {
-        try { handle.free(); } catch { /* already released */ }
-      }
-      if (!isBytes(value) || value.length !== BINDING_LENGTH) return { outcome: 'retry' };
-      if (!timingSafeEqual(value, bound.bindingValue)) return { outcome: 'reject' };
-    }
-    let session;
-    try {
       if (hooks.beforeVerification) await hooks.beforeVerification('load-session');
-      session = scratch.loadSession(sender, groupId, { expectedPeer: sender });
-    } catch {
-      return { outcome: 'retry' };
-    }
-    if (session === null) return { outcome: 'retry' };
-    let opened;
-    try {
-      opened = session.decrypt(ciphertext);
+      assertEmissionAllowed(session);
+      const found = engine.previewApplication({
+        sender, groupId, ciphertext, bindingLabel: BINDING_LABEL,
+        bindingValue: bound.bindingValue, bindingLength: BINDING_LENGTH,
+      });
+      return { outcome: 'application', ...found };
     } catch (error) {
-      if (!(error instanceof MlsBindingError) && /no application plaintext from the peer/.test(String(error && error.message))) {
-        return { outcome: 'reject' };
+      if (error instanceof MlsBindingError && /exporter binding mismatch|group not found/.test(error.message)) {
+        return { outcome: bound.groupId === null ? 'reject' : 'retry' };
       }
+      if (/no application plaintext from the peer/.test(String(error && error.message))) return { outcome: 'reject' };
       return { outcome: 'retry' };
     }
-    let stateBytes;
-    try {
-      stateBytes = scratch.serializeState();
-    } catch {
-      return { outcome: 'retry' };
-    }
-    return { outcome: 'application', plaintext: copy(opened.plaintext), stateBytes, groupId };
   }
 
   async function openCandidateUnit(argument) {
+    assertEmissionAllowed(session);
     candidate = null;
     if (!usable()) throw new Error('reference receiver not usable');
     if (argument === null || typeof argument !== 'object' || !HEX64.test(argument.sender)
@@ -532,6 +529,7 @@ export function createReferenceReceiver(options) {
     }
     const ciphertext = copy(argument.ciphertext);
     const found = await classify(argument.sender, ciphertext);
+    assertEmissionAllowed(session);
     ticketCounter += 1;
     const ticket = `ticket-${ticketCounter}`;
     if (found.outcome === 'retry') return Object.freeze({ receiveOutcome: 'retry', ticket });
@@ -550,26 +548,22 @@ export function createReferenceReceiver(options) {
     if (chosen.outcome !== 'application') return;
     try {
       if (hooks.beforeReapply) await hooks.beforeReapply();
-      const session = authoritativeSession(chosen.sender)
+      assertEmissionAllowed(session);
+      const active = authoritativeSession(chosen.sender)
         ?? engine.loadSession(chosen.sender, chosen.groupId, { expectedPeer: chosen.sender });
-      const opened = session.decrypt(chosen.ciphertext);
+      const opened = active.decrypt(chosen.ciphertext);
       if (sameBytes(opened.plaintext, chosen.plaintext) && sameProviderState(engine.serializeState(), chosen.stateBytes)) return;
     } catch {
-      // fall through to the swap below
+      // contain below; a generic restore cannot replace live authority
     }
-    // The re-applied state differs: the committed bytes are authoritative.
-    swaps += 1;
-    try {
-      if (hooks.beforeSwap) await hooks.beforeSwap();
-      engine = await restoreEngine(chosen.stateBytes);
-    } catch {
-      // The archive holds the commit but no engine equals it: stop every later call until a new load.
-      poisoned = true;
-    }
+    // A durable candidate is data, never replacement authority. A mismatch or
+    // fault permanently contains this runtime; only archive reads remain.
+    poisoned = true;
+    contain();
   }
 
   async function commitUnit(argument) {
-    if (!usable()) return code(FAILED);
+    if (isArchiveOnly(receiveState) || !usable()) return code(FAILED);
     if (argument === null || typeof argument !== 'object' || !HEX32.test(argument.operationId)) return code(FAILED);
     const { eventId, ticket, result } = argument;
     const entry = state.pending.find((item) => item.eventId === eventId);
@@ -647,6 +641,7 @@ export function createReferenceReceiver(options) {
   /* --- session: provider mutations --------------------------------------- */
 
   function requireUsable() {
+    assertEmissionAllowed(session);
     if (!usable()) throw new Error('reference receiver not usable (not loaded, or a write outcome is unknown)');
   }
 
@@ -681,8 +676,10 @@ export function createReferenceReceiver(options) {
     if (binding(peer) !== null || engine.session(peer) !== undefined) throw new Error('startSession: a session for this peer exists');
     // The credential is checked on a throwaway engine first, so a refused
     // KeyPackage leaves no group behind in the authoritative provider.
-    const probe = await MlsEngine.create({ name: identity });
+    const probe = await MlsEngine.create({ name: identity, containment: session });
+    assertEmissionAllowed(session);
     probe.startSession(peer, keyPackage, { expectedPeer: peer });
+    assertEmissionAllowed(session);
     const started = engine.startSession(peer, keyPackage, { expectedPeer: peer });
     const added = { peer, groupId: started.groupId, bindingValue: null };
     const written = await checkpoint((current) => ({ bindings: current.bindings.concat([added]) }), 'startSession');
@@ -702,8 +699,7 @@ export function createReferenceReceiver(options) {
     if (binding(peer) !== null || engine.session(peer) !== undefined) throw new Error('joinSession: a session for this peer exists');
     // Membership is checked on a copy first; the authoritative engine joins
     // only a Welcome that the copy accepted.
-    const probe = await restoreEngine(engine.serializeState());
-    probe.joinSession(peer, welcome, ratchetTree, { expectedPeer: peer });
+    engine.validateWelcome(peer, welcome, ratchetTree, { expectedPeer: peer });
     const session = engine.joinSession(peer, welcome, ratchetTree, { expectedPeer: peer });
     let bindingValue;
     try {
@@ -728,7 +724,12 @@ export function createReferenceReceiver(options) {
   /* --- the ports ---------------------------------------------------------- */
 
   const receiveState = Object.freeze({
-    load: (argument) => withProvider(() => withFile(() => loadUnit(argument))),
+    load: (argument) => {
+      // Revoke synchronously, before queueing or inspecting persisted bytes.
+      if (mode === 'open' || loadStarted || poisoned) contain();
+      loadStarted = true;
+      return withProvider(() => withFile(() => loadUnit(argument)));
+    },
     stage: (argument) => withFile(() => stageUnit(argument)),
     commit: (argument) => withProvider(() => commitUnit(argument)),
     ack: (argument) => withFile(() => ackUnit(argument)),
@@ -740,12 +741,13 @@ export function createReferenceReceiver(options) {
   const session = Object.freeze({
     seal: (argument) => withProvider(() => sealUnit(argument)),
     open: () => {
+      assertEmissionAllowed(session);
       throw new Error('open: the reference receiver is used only with ports.receiveState (openCandidate)');
     },
     openCandidate: (argument) => withProvider(() => openCandidateUnit(argument)),
     // Reads only the durable binding manifest: no lock is needed.
     isKnownSender: async (argument) => {
-      requireUsable();
+      if (!usable()) throw new Error('reference receiver not usable');
       if (argument === null || typeof argument !== 'object' || !HEX64.test(argument.sender)) {
         throw new TypeError('isKnownSender: malformed argument');
       }
@@ -766,9 +768,12 @@ export function createReferenceReceiver(options) {
       ready: state === null ? [] : state.ready.map((entry) => entry.eventId),
       acknowledged: state === null ? [] : state.acknowledged.slice(),
       receiptsDue: state === null ? [] : state.receiptsDue.map((entry) => entry.eventId),
-      engine,
+      mlsState: state === null ? null : copy(state.mlsState),
+      mlsIdentityKey: mlsIdentityKey === null ? null : copy(mlsIdentityKey),
+      archiveOnly: isArchiveOnly(session),
     };
   }
 
+  if (mode === 'open') contain();
   return { receiveState, session, inspect };
 }

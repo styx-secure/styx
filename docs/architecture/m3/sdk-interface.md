@@ -27,6 +27,49 @@ These bounds are part of the interface. No value, state or event defined here cl
 
 The SDK makes no confidentiality, integrity, authenticity, identity-hiding, unlinkability, padding, timing or metadata-protection claim of its own. Payload protection is exactly what the injected session port provides, and the SDK does not inspect or attest it. Relays and network observers see public keys, timing, sizes and network metadata.
 
+### 2.1 G3 managed archive containment (Issue #599)
+
+This qualification takes precedence over ordinary checkpoint/resume language in this
+contract for the shipped M3 MLS engine, chat and reference receive adapter. Every generic
+opening of persisted MLS state, including a current, authenticated, orderly checkpoint,
+returns `ARCHIVE_ONLY`. There is no ordinary trusted resume, activation token or transition
+back to live authority. Already archived plaintext and checked public metadata remain
+readable; pending MLS input and owed receipts stay unprocessed. Archive writes, including
+`ack`, `receiptDone` and cursor commits, are refused after reopening.
+
+Fresh `MlsEngine.create` authority remains live only within its current runtime. Welcome
+validation and candidate decryption use synchronous, private copies of that exact live
+engine through `validateWelcome` and `previewApplication`; neither takes caller-supplied
+serialized state or returns a handle. After durable candidate commit the reference adapter
+reapplies the input on its original authority. Reapplication failure or state mismatch
+permanently contains the adapter; a generic restored candidate never becomes live.
+
+Managed containment is a monotonic latch by object identity. Wrappers MUST propagate it
+with `linkContainment(wrapper, source)`; copying a boolean, supplying a fresh signer or
+creating a new SDK client cannot grant authority. Public SDK `send`, `publishKeyPackage`,
+`invite` and `acceptInvite` return the existing `E_SDK_SESSION_FAILED` envelope before
+emission effects when their managed ports are contained. Existing stopped/not-configured
+precedence remains applicable. Independent receipt paths, including shutdown and loaded
+`receiptsDue`, emit nothing and do not consume the durable obligation. Recheck containment
+after awaited/untrusted calls before the next ratchet, RNG, signer or output effect.
+
+Independent caller-owned implementations remain trusted caller code outside this attested
+capability boundary. Their flags/callbacks do not attest freshness, and the SDK does not
+qualify ports that hide restored state, raw/provider/signing handles or fail to propagate
+managed revocation. The earlier conditional durable-receive semantics describe those caller
+obligations; they do not establish cross-restart MLS liveness for the shipped adapter.
+
+Persisted product formats contain no independently verified full-output replay authority.
+Ciphertext, hashes, committed flags, authenticated storage and `receiptsDue` cannot authorize
+replay or a fresh outer envelope. Only an already-constructed complete event retained by a
+live in-memory delivery attempt can retry, byte-identically under the existing attempt and
+expiry checks, with no new MLS encryption, signature, nonce, timestamp or receipt.
+
+This containment is experimental. It does not detect rollback, erase backup keys, fence
+clones, repair nonces, qualify whole-runtime/RNG rollback or sandbox raw imports and hostile
+same-realm code. Historical raw-fixture proofs remain historical. No public interface or
+wire version, result/event enumeration, envelope or stored schema changes in G3.
+
 ## 3. Versioning
 
 - The exact interface version string is `styx-m3-sdk/0.4.0-experimental`. It is exported as the constant `SDK_INTERFACE_VERSION`. It replaces `styx-m3-sdk/0.3.1-experimental` (M3-RECEIVE-1, #556 and #557); a configuration carrying the older string returns `E_SDK_UNSUPPORTED_VERSION`.
@@ -281,6 +324,8 @@ The third and fourth rules above (reservation before `session.open`; unsubscript
 
 All ports are caller-supplied objects. The SDK calls them only through the methods below, treats every return value as untrusted, and validates its shape. Every storage, session, identity and receive-state port method may be synchronous or return a promise. A port call that throws, rejects, returns a malformed value, or does not settle within the port-call timeout is a failure of that port (`E_SDK_STORAGE_FAILED`, `E_SDK_SESSION_FAILED`, `E_SDK_IDENTITY_FAILED` or, for the receive-state port of §8.5, `E_SDK_RECEIVE_STATE_FAILED`; a failure of `openCandidate` or `isKnownSender` follows §8.5). The port-call timeout is always finite: `C-DLV` fixes its value, which never exceeds the client's `delivery.perRelayTimeoutMs`, and the SDK enforces it with the host's own `setTimeout`, not with the injected clock port, so neither a port that never settles nor a clock whose timers never fire can hold a method open past that bound. Clock and random port methods (§8.4) are called synchronously; a promise or other non-synchronous return from them is an invalid value. The SDK never reads a port's other properties, never wraps or replaces a port, and never serialises a port object.
 
+G3 (Issue #599, approval #400/7506478854) makes one exception to the last sentence, for the clock port only. `styx-js/src/sdk/client.js` gives the relay sets, both the delivery relay set and those of the invitation operations, an internal `relayClock` object instead of the clock object. Outside the synchronous arming of a publication attempt timeout its `now`, `setTimer` and `clearTimer` forward to the clock: each call reads the member on the clock, calls it with the clock as receiver and the arguments received, and passes on its return value or exception unchanged, so a later change of a member is observed. The attempt timeout of a publication is armed on the clock by `client.js` before the relay set is entered, with a containment check before the member is read, after it is read and after the call; the relay set then takes that handle from `relayClock` with no further call to the clock. A handle armed this way and not taken stays inert until it fires or `shutdown()` clears it. Every other component receives the clock object itself; no other port is wrapped or replaced.
+
 No port may be backed, inside the lane, by `styx-js/src/storage/**`, `styx-js/src/crypto/**`, `styx-js/src/config/**`, `styx-js/apps/**` or the M2 session adapter. Lane code does not import those paths (§9). Wiring the SDK to the M2 adapter or to durable storage is a separate owner act; until then any such wiring is unsupported and carries no claim. Durable receive state behind the optional caller-injected port of §8.5 is the one authorized exception to the latter (M3-RECEIVE-1 scope extension #400/6629916795, shared source #556); the caller implements it, and no lane module backs it. The sole M3-INVITE exception is the unchanged `MlsEngine` and vendored WASM used by `styx-js/test/sdk-mls/invite-mls.test.js`, under #317/6316724633; no product module or other test inherits it.
 
 ### 8.1 Storage port (`ports.storage`)
@@ -325,7 +370,7 @@ Receive session methods, required exactly when `ports.receiveState` is present (
 
 `reject` is only for a positively classified permanent rejection, at least: a ciphertext that is not an MLS application `PrivateMessage`, and an application message that yields no peer plaintext. Every other failure, including a binding error of an established session and every engine exception, is `retry`. `isKnownSender` is `true` only when the caller holds a durable peer binding for `sender`. A throw, rejection, timeout or malformed return of either method is neither `retry` nor `false` as a value: for `openCandidate` the entry stays `PENDING` as for `retry`; for `isKnownSender` the event is not staged and the relay's cursor barrier fails (§8.5). An out-of-set value also emits `INBOUND_DISCARDED` with `E_SDK_UNKNOWN_CODE`.
 
-Caller semantics with `ports.receiveState` (normative, not checked by the SDK): one exclusive coordinator per MLS provider, shared by every port that uses it, serialises `openCandidate`, `commit`, `resolve` and candidate installation with every other provider mutation (`seal`, `createKeyPackage`, `startSession`, `joinSession`), and checks calls already in progress immediately before each provider mutation while the receive state is frozen (§8.5); no operation observes an uncommitted candidate; a ticket records the provider generation it was made from; after `commit` succeeds or `resolve` returns `committed` the candidate becomes authoritative; after a failed commit or `aborted` the authoritative state is the one immediately before the candidate was prepared, including every mutation already completed under the coordinator, never an older receive checkpoint; a `retry` or `reject` candidate never replaces the authoritative state, and a failed or timed-out `openCandidate` is discarded or rolled back before any other provider mutation resumes; a late result after a timeout never reactivates an abandoned candidate. The caller makes each provider mutation recoverable before its effect leaves the process (for `seal`, before returning the ciphertext, which the SDK stores and publishes only after its `put`) and coordinates that checkpoint with receive commits; this covers MLS state only, with no outbox resume and no recovery of interrupted invitations. A new session is added to the caller's peer bindings before it is used for reception. Both a candidate-copy and a restore strategy are allowed under this exclusion. The caller may record its own peer-binding changes in the unit that `commit` makes durable; their form is not part of this interface.
+Caller semantics with `ports.receiveState` (normative, not checked by the SDK): one exclusive coordinator per MLS provider, shared by every port that uses it, serialises `openCandidate`, `commit`, `resolve` and candidate installation with every other provider mutation (`seal`, `createKeyPackage`, `startSession`, `joinSession`), and checks calls already in progress immediately before each provider mutation while the receive state is frozen (§8.5); no operation observes an uncommitted candidate; a ticket records the provider generation it was made from; after `commit` succeeds or `resolve` returns `committed` the candidate becomes authoritative; after a failed commit or `aborted` the authoritative state is the one immediately before the candidate was prepared, including every mutation already completed under the coordinator, never an older receive checkpoint; a `retry` or `reject` candidate never replaces the authoritative state, and a failed or timed-out `openCandidate` is discarded or rolled back before any other provider mutation resumes; a late result after a timeout never reactivates an abandoned candidate. The caller makes each provider mutation recoverable before its effect leaves the process (for `seal`, before returning the ciphertext, which the SDK stores and publishes only after its `put`) and coordinates that checkpoint with receive commits; this covers MLS state only, with no outbox resume and no recovery of interrupted invitations. A new session is added to the caller's peer bindings before it is used for reception. For the shipped managed implementation G3 permits only confined copies of current live authority and reapplication; generic persisted restore is archive-only. The caller may record its own peer-binding changes in the unit that `commit` makes durable; their form is not part of this interface.
 
 ### 8.3 Signing and identity port (`ports.identity`)
 
@@ -404,14 +449,34 @@ This section is the upper bound for every lane module under `styx-js/src/sdk/**`
 | Node built-ins `node:assert`, `node:events`, `node:net`, `node:http`, `node:timers`, `node:timers/promises`, `node:crypto` | any | `test/sdk` only | test harness |
 | Web/runtime globals `WebSocket`, `crypto.getRandomValues`, `setTimeout`, `clearTimeout`, `Date`, `TextEncoder`, `TextDecoder`, `Uint8Array`, `Promise`, `queueMicrotask` | — | `src/sdk`, `test/sdk` | runtime |
 
-The one test `styx-js/test/sdk-mls/invite-mls.test.js` additionally imports only the exact names granted by #317/6316724633 and #525: Jest lifecycle/test names; `MlsEngine` from the unchanged engine; `readFileSync` from `node:fs` solely for immutable WASM; `WebSocket`/`WebSocketServer`, `schnorr`, `sha256`, allowed utils and the SDK entry point. It owns its loopback harness. No other file gains crypto or filesystem access. `invite.js` uses only the contract's exact relay/retry, utils, sha256 and verify-only Schnorr imports.
+G3 adds only the following named imports from
+`styx-js/src/crypto/mls/archive-only.js` (Issue #599):
 
-The M3-RECEIVE-2 reference adapter `styx-js/reference/receive-state/**` and its tests `styx-js/test/sdk-receive/**` (contract #570, scope extension #400/6723784844) lie outside the lane trees and are imported by no lane module. Beyond their own files they import only: `MlsEngine` and `MlsBindingError` from the unchanged `styx-js/src/crypto/mls/mls-engine.js`; `isMlsApplicationMessage` from the unchanged `styx-js/src/crypto/mls/mls-session.js`; the `Group` class from the immutable vendored `styx-js/vendor/openmls-wasm/openmls_wasm.js`, used only for the read-only `Group.load`, `export_key` and `free` of a handle the adapter loaded itself, and the vendored wasm bytes read as a file; the Node built-ins `node:crypto`, `node:fs`, `node:fs/promises`, `node:path` and `node:os`, `node:child_process` in `crash.test.js` only, and the `Buffer` global; and, in the tests only, the SDK entry point, the allowed utils, `schnorr`, `sha256`, `WebSocket`/`WebSocketServer` and the Jest names of this table. Every provider mutation goes through `MlsEngine` and `MlsSession`. No other file gains crypto or filesystem access through this exception.
+| Exact importing file | Exact permitted names |
+| --- | --- |
+| `styx-js/src/sdk/client.js` | `isArchiveOnly`, `linkContainment` |
+| `styx-js/src/sdk/invite.js` | `isArchiveOnly` |
+| `styx-js/src/sdk/delivery/outbox.js` | `isArchiveOnly` |
+| `styx-js/src/sdk/delivery/receipts.js` | `isArchiveOnly` |
+| `styx-js/src/sdk/delivery/receive-state.js` | `isArchiveOnly` |
+| `styx-js/test/sdk/g3-archive-only.test.js` | `markArchiveOnly`, `isArchiveOnly`, `linkContainment`, `assertEmissionAllowed`, `RecoveryRequiredError` |
+
+No namespace, default or dynamic import is permitted by these rows. All other files,
+crypto symbols and directory permissions remain forbidden. The G3 SDK test retains only
+the pre-existing lane, utils and package rows in addition to this exact exception; it has
+no filesystem, raw-WASM or reference-tree permission. The specifically allowlisted
+engine/session/chat/reference files and tests may use those policy names as needed.
+Outside the scanned lane, the allowlisted tests retain Node fixture, local-copy mutation
+and crash duties; raw WASM bypass controls belong to the crypto test.
+
+The one test `styx-js/test/sdk-mls/invite-mls.test.js` additionally imports only the exact names granted by #317/6316724633 and #525: Jest lifecycle/test names; `MlsEngine` from the engine with confined live validation; `readFileSync` from `node:fs` solely for immutable WASM; `WebSocket`/`WebSocketServer`, `schnorr`, `sha256`, allowed utils and the SDK entry point. It owns its loopback harness. No other file gains crypto or filesystem access. `invite.js` uses only the contract's exact relay/retry, utils, sha256 and verify-only Schnorr imports.
+
+The M3-RECEIVE-2 reference adapter `styx-js/reference/receive-state/**` and its tests `styx-js/test/sdk-receive/**` (contract #570, scope extension #400/6723784844) lie outside the lane trees and are imported by no lane module. Beyond their own files they import only: `MlsEngine` and `MlsBindingError` from the unchanged `styx-js/src/crypto/mls/mls-engine.js`; `isMlsApplicationMessage` from the unchanged `styx-js/src/crypto/mls/mls-session.js`; the confined `validateWelcome` and `previewApplication` engine operations (G3 replaces the adapter raw-group route), and the immutable vendored wasm bytes read as a file; the Node built-ins `node:crypto`, `node:fs`, `node:fs/promises`, `node:path` and `node:os`, `node:child_process` in `crash.test.js` only, and the `Buffer` global; and, in the tests only, the SDK entry point, the allowed utils, `schnorr`, `sha256`, `WebSocket`/`WebSocketServer` and the Jest names of this table. Every provider mutation goes through `MlsEngine` and `MlsSession`. No other file gains crypto or filesystem access through this exception.
 
 Rules:
 
 - Modules under `styx-js/src/sdk/**` import no `node:` built-in. They run unchanged in a browser, and in Node only when the host provides a global `WebSocket` (Node 18 does not); a test that needs `WebSocket` in Node supplies it from `ws`.
-- No module or test imports `styx-js/src/storage/**`, `styx-js/src/crypto/**`, `styx-js/src/config/**`, `styx-js/apps/**`, any other file under `styx-js/src/transport/**`, or any other export of the two allowed transport files, including `OutboxWorker`, `TransportFailover`, `WebRTCTransport`, `BroadcastChannelTransport` and `NostrChatTransport`.
+- Apart from the exact G3 policy rows above, no module or test imports `styx-js/src/storage/**`, `styx-js/src/crypto/**`, `styx-js/src/config/**`, `styx-js/apps/**`, any other file under `styx-js/src/transport/**`, or any other export of the two allowed transport files, including `OutboxWorker`, `TransportFailover`, `WebRTCTransport`, `BroadcastChannelTransport` and `NostrChatTransport`.
 - Test files may import test files in their own card's allowlist. No shared test-helper file exists outside a card's allowlist.
 - No new runtime or development dependency, lockfile change, vendored WASM change, pin change or ciphersuite change is allowed. `styx-js/package.json` is not changed.
 - Lane tests connect only to loopback relays they start inside the test; preview and examples stay loopback-only. A non-loopback relay test string, using an RFC 6761 `.test` or `.invalid` host or a non-loopback IP literal, may appear only when assembled at run time from its parts and is never connected to. No module under `styx-js/src/sdk/**` contains a relay URL literal, relay host name, default list or fallback relay; callers alone supply hosts and endpoints under §4.1.

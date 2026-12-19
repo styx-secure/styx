@@ -1,3 +1,4 @@
+import { linkContainment } from '../../src/crypto/mls/archive-only.js';
 // M3-RECEIVE-2 test helpers: temporary archive directories, keys, and a pair
 // of reference receivers joined into one real MLS 1:1 group.
 import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
@@ -225,7 +226,7 @@ export function heldPorts(ports, clock) {
         return value;
       };
     }
-    return out;
+    return linkContainment(out, port);
   };
   return Object.fromEntries(Object.entries(ports).map(([name, port]) => [name, wrap(port)]));
 }
@@ -345,6 +346,8 @@ export function counted(receiver) {
     const settled = () => { calls.opened.push(hex); };
     return Promise.resolve(receiver.session.openCandidate(argument)).finally(settled);
   };
+  linkContainment(receiveState, receiver.receiveState);
+  linkContainment(session, receiver.session);
   return { receiveState, session, calls };
 }
 

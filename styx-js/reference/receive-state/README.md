@@ -2,7 +2,7 @@
 
 This directory is the experimental Node reference implementation of the caller side of the M3 durable
 receive path: the receive-state port (`ports.receiveState`, C-SDK §8.5) and a session port with the receive
-methods `openCandidate` and `isKnownSender` (C-SDK §8.2), over the unchanged `MlsEngine` and the immutable
+methods `openCandidate` and `isKnownSender` (C-SDK §8.2), over the G3-contained `MlsEngine` and the immutable
 vendored OpenMLS WASM. It is the mitigation that C-SDK §8.2 names for caller semantics the SDK cannot verify.
 It is **not** imported by the SDK lane, is not a product storage layer and makes no claim beyond what this
 file and the tests under `styx-js/test/sdk-receive/` show.
@@ -20,8 +20,9 @@ const receiver = createReferenceReceiver({
 ```
 
 One receiver instance serves one client at a time; a second writer on the same directory is unsupported
-(there is no inter-process lock). After `shutdown()`, a new client may reuse the instance: its `start()`
-calls `load`, which reads the archive again.
+(there is no inter-process lock). A repeated `load`, including a new client after shutdown,
+permanently contains both ports before it reads the archive. `mode: open` is contained immediately.
+Only the first `mode: create` load retains its newly created live authority.
 
 ## Behaviour
 
@@ -29,12 +30,11 @@ calls `load`, which reads the archive again.
   state (`openCandidate`, `commit`, `seal`, `createKeyPackage`, `startSession`, `joinSession`, `load`); a file
   lock serialises every snapshot rewrite and `resolve`. The provider lock is always taken first. A slow
   candidate never delays a plain receive-state write.
-- **Candidate copy.** `openCandidate` opens the ciphertext on a copy of the authoritative engine restored from
-  its serialized state; the authoritative engine and the archive never change in `openCandidate`. Only the
+- **Candidate copy.** `openCandidate` opens the ciphertext on a private copy of the current live engine through its confined `previewApplication` operation; the authoritative engine and the archive never change in `openCandidate`. Only the
   latest candidate can be committed, its ticket once. `commit` makes the copy's MLS state, the entry's new
   state, the receipt obligation, the seen mark and any binding completion durable in one atomic rewrite, then
   re-applies the same open to the authoritative engine and compares the two provider states as sets of
-  entries; if they differ, the committed state replaces the authoritative engine. If a provider mutation
+  entries; if they differ or reapplication fails, the adapter is permanently contained. Committed bytes never grant live authority. If a provider mutation
   happened after the candidate was made, `commit` opens the message again on the current state first, so the
   mutation is never lost (C-SDK §8.2 rollback rule).
 - **Classification.** `reject` only for: a ciphertext that is not an MLS application `PrivateMessage` or whose
@@ -60,7 +60,7 @@ calls `load`, which reads the archive again.
 - **Fail-stop.** A rewrite that fails before the rename leaves the archive unchanged and returns
   `E_SDK_RECEIVE_STATE_FAILED`. Any failure from the rename on (the rename, the directory fsync or a fault
   after it) makes the outcome unknown: the call throws (an uncertain result for the SDK) and every later call
-  fails until a new `load`. The same holds for a commit that is durable but whose state cannot be installed in
+  fails; a new `load` provides archive access only. The same holds for a commit that is durable but whose state cannot be installed in
   the authoritative engine.
 - **`resolve`** is read-only and repeatable and waits for a commit still being installed. It answers
   `committed` for the last durable message commit, from a resolution record in the snapshot that holds the
@@ -121,11 +121,19 @@ write stays well inside the timeout, but sustained reception slows as the unackn
   next `load`. Plaintext buffers are zeroed on a best-effort basis only: JavaScript gives no erasure
   guarantee.
 - **No key rotation** in this release.
-- **Invitee binding.** An invitee whose process restarts before the first message from the inviter cannot seal
-  to that peer until that message completes the binding. If the authoritative engine ever has to be replaced
-  by the committed state (provider states differ after re-applying an open), invitee sessions joined in that
-  run and not yet completed are lost from memory in the same way. Group ids that are not valid UTF-8 cannot be
-  completed.
+- **Archive-only restart.** Every generic open, even of current/authenticated/empty state, is
+  `ARCHIVE_ONLY`. Checked metadata and archived plaintext remain readable. No MLS decrypt/export,
+  seal, KP/start/join, pending processing, new encrypted snapshot, ack, cursor, receipt or receiptDone
+  is allowed. Denied crypto methods throw `RECOVERY_REQUIRED`; SDK emission methods keep their
+  existing `E_SDK_SESSION_FAILED` envelope. There is no ordinary trusted resume or activation token.
+- **Capability boundary.** Managed wrappers must use `linkContainment` on the actual source identities.
+  Copying a boolean, a new SDK instance or signer does not clear revocation. Independent caller-owned
+  ports hiding persisted state/raw handles remain outside this guarantee; SDK flags do not attest freshness.
+- **Replay.** Existing persisted formats carry no full-envelope replay authority. Hashes, flags,
+  ciphertext and receiptsDue authorize no output. Only an already-built full event in a live in-memory
+  delivery attempt can retry with identical bytes under its existing attempt/expiry checks.
+- **Residual exposure.** Raw WASM imports, hostile same-realm code, retained raw/provider/signer handles,
+  accessible backup keys, clone fencing and whole-runtime/RNG rollback remain unqualified.
 - **Single writer, single process, Node only.** No multi-device or multi-process state.
-- **Memory.** Copies of the provider are released by the WASM finaliser when garbage-collected, not
-  explicitly.
+- **Memory.** Confined validation copies release their engine handles explicitly; JavaScript does not
+  provide a secure-erasure guarantee.

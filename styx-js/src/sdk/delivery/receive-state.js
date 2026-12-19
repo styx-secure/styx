@@ -1,3 +1,4 @@
+import { isArchiveOnly } from '../../crypto/mls/archive-only.js';
 /**
  * M3-RECEIVE-1 -- crash-safe reception behind the optional caller-injected
  * `ports.receiveState` (C-SDK sections 4.1, 7, 8.5; C-DLV sections 5.4, 7.4).
@@ -194,6 +195,8 @@ export function createReceiveState(options) {
     port, session, identity, clock, publicKey, relays, limits, subscriptionBase, call, scan, emit, deliver,
   } = options;
 
+  const contained = () => isArchiveOnly(port) || isArchiveOnly(session) || isArchiveOnly(options.containment);
+
   /** 'normal', 'paused' (an uncertain commit awaits `resolve`) or 'frozen'. */
   let mode = 'normal';
   let stopped = false;
@@ -278,6 +281,7 @@ export function createReceiveState(options) {
    * malformed or out-of-set value (the write may or may not have happened).
    */
   async function portWrite(name, fields, codes) {
+    if (contained()) return { status: 'code', code: FAILED };
     const operationId = newOperationId();
     const argument = Object.freeze({ operationId, revision, ...fields });
     const called = await call(port, name, [argument]);
@@ -677,6 +681,7 @@ export function createReceiveState(options) {
    * @param {object} frame the counted frame
    */
   async function admit(event, frame) {
+    if (contained()) { account(frame, 'dropped'); return; }
     const eventId = event.id;
     if (stopped) {
       account(frame, 'dropped', eventId);
@@ -814,6 +819,7 @@ export function createReceiveState(options) {
   }
 
   function pump() {
+    if (contained()) return;
     if (unit !== null || stopped || mode !== 'normal') return;
     const entry = nextEntry();
     if (entry === null) return;
@@ -857,6 +863,7 @@ export function createReceiveState(options) {
   }
 
   async function openOne(entry) {
+    if (contained()) return;
     const called = await call(session, 'openCandidate', [Object.freeze({
       sender: entry.sender, ciphertext: new Uint8Array(entry.ciphertext),
     })]);
@@ -879,6 +886,7 @@ export function createReceiveState(options) {
   }
 
   async function commitEntry(entry, ticket, result) {
+    if (contained()) return;
     // Shutdown starts no commit that was only queued behind another write.
     if (stopped || mode !== 'normal') return;
     const written = await portWrite('commit', { eventId: entry.eventId, ticket, result }, COMMIT_CODES);
@@ -975,6 +983,7 @@ export function createReceiveState(options) {
    * `E_SDK_RECEIVE_STATE_FAILED` when the state is not `normal` afterwards.
    */
   async function recover() {
+    if (contained()) return null;
     for (const entry of pending.values()) enqueue(entry, 'fresh');
     for (;;) {
       await unitIdle;
@@ -987,6 +996,7 @@ export function createReceiveState(options) {
 
   /** The periodic pass (every RETRY_INTERVAL_MS while running). */
   function periodicPass() {
+    if (contained()) return;
     if (stopped) return;
     if (mode === 'paused') serialized(resolvePaused);
     if (mode !== 'normal') return;
@@ -1045,6 +1055,7 @@ export function createReceiveState(options) {
    * @returns {Promise<string | null>} `null` on success, else the code
    */
   async function acknowledge(eventId) {
+    if (contained()) return FAILED;
     if (stopped) return 'E_SDK_CLIENT_STOPPED';
     if (acknowledged.has(eventId)) return null;
     const entry = ready.get(eventId);
@@ -1082,6 +1093,7 @@ export function createReceiveState(options) {
   }
 
   function pumpReceipts() {
+    if (contained()) return;
     if (!running || stopped || mode !== 'normal' || relaySeams === null || receiptJob !== null || waitingForRelay) return;
     for (const obligation of receiptsDue.values()) {
       if (!receiptEligible(obligation)) continue;
@@ -1108,6 +1120,7 @@ export function createReceiveState(options) {
   }
 
   async function runReceipt(obligation) {
+    if (contained()) return;
     const now = nowMs();
     if (now === null || now < 0) {
       obligation.attempted = true;
@@ -1118,6 +1131,7 @@ export function createReceiveState(options) {
       obligation.attempted = true;
       return;
     }
+    if (contained()) return;
     let nonce;
     try {
       nonce = bytesToHex(randomBytes(16));
@@ -1138,7 +1152,9 @@ export function createReceiveState(options) {
       obligation.attempted = true;
       return;
     }
+    if (contained()) return;
     const signed = await call(identity, 'sign', [Object.freeze({ digest: hexToBytes(id) })]);
+    if (contained()) return;
     obligation.attempted = true;
     if (signed.settled !== 'value') return;
     if (scan(signed.value).unknown) {
@@ -1173,6 +1189,7 @@ export function createReceiveState(options) {
   }
 
   function receiptAccepted(obligation) {
+    if (contained()) return;
     if (stopped || obligation.done) return;
     obligation.done = true;
     plainWrite('receiptDone', { eventId: obligation.eventId }).then((done) => {

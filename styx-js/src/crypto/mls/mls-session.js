@@ -1,3 +1,5 @@
+import { assertEmissionAllowed, linkContainment } from './archive-only.js';
+
 // mls-session.js — one MLS 2-member group = one 1:1 encrypted conversation.
 //
 // Wraps an OpenMLS `Group` and exposes opaque encrypt/decrypt over application
@@ -98,6 +100,8 @@ export class MlsSession {
    * @param {string} peer the expected peer credential this session is bound to
    */
   constructor(engine, group, peer) {
+    assertEmissionAllowed(engine);
+    linkContainment(this, engine);
     if (typeof peer !== 'string' || peer.length === 0 || peer === engine.name) {
       throw new MlsBindingError('MlsSession: a session must be bound to one expected peer other than us');
     }
@@ -107,7 +111,7 @@ export class MlsSession {
   }
 
   /** The expected peer credential this session is bound to. @returns {string} */
-  get peer() { return this._peer; }
+  get peer() { assertEmissionAllowed(this); return this._peer; }
 
   /**
    * Whether this group is exactly {us, the expected peer}: two members, exactly
@@ -115,11 +119,13 @@ export class MlsSession {
    * @returns {boolean}
    */
   isOneToOne() {
+    assertEmissionAllowed(this);
     return soleOtherMember(this.memberIdentities(), this._engine.name) === this._peer;
   }
 
   /** @private */
   _requireOneToOne(operation) {
+    assertEmissionAllowed(this);
     if (!this.isOneToOne()) {
       throw new MlsBindingError(
         `MlsSession.${operation}: the group is not exactly two members (us and the expected peer)`,
@@ -133,6 +139,7 @@ export class MlsSession {
    * @returns {Uint8Array} serialized MLS private message (opaque wire bytes)
    */
   encrypt(plaintext) {
+    assertEmissionAllowed(this);
     this._requireOneToOne('encrypt');
     if (!(plaintext instanceof Uint8Array) || plaintext.length === 0) {
       throw new TypeError('MlsSession.encrypt: plaintext must be a non-empty Uint8Array');
@@ -157,6 +164,7 @@ export class MlsSession {
    * @returns {{ kind: 'application', plaintext: Uint8Array }}
    */
   decrypt(wireBytes) {
+    assertEmissionAllowed(this);
     this._requireOneToOne('decrypt');
     if (!ArrayBuffer.isView(wireBytes) || !(wireBytes instanceof Uint8Array)) {
       throw new Error('MlsSession.decrypt: not an MLS application message; rejected without applying it');
@@ -182,6 +190,7 @@ export class MlsSession {
    * @returns {Uint8Array}
    */
   exportSecret(label, context, length) {
+    assertEmissionAllowed(this);
     this._requireOneToOne('exportSecret');
     return this._group.export_key(this._engine.provider, label, context, length);
   }
@@ -193,6 +202,7 @@ export class MlsSession {
    * @returns {string[]}
    */
   memberIdentities() {
+    assertEmissionAllowed(this);
     return this._group.member_identities();
   }
 }

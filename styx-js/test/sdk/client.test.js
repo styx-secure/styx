@@ -2201,6 +2201,90 @@ async function startedWithDoubles(doubles, { listener = null } = {}) {
   return { client, events, identity };
 }
 
+/**
+ * The clock a relay set receives forwards to the clock `target` (C-SDK section 8): each call
+ * reads the member on the target once, calls it with the target as receiver and the
+ * arguments received, and passes on its return value or exception unchanged, so a later
+ * change of a member is observed (E1 to E8). It holds as well when `view` is the target
+ * itself. Synchronous; arms no timer; the members of the target are restored.
+ */
+function expectClockForwarding(view, target) {
+  const saved = Object.getOwnPropertyDescriptors(target);
+  try {
+    for (const name of ['now', 'setTimer', 'clearTimer']) {
+      const calls = [];
+      let reads = 0;
+      let value = { returned: name };
+      let fault = null;
+      const probe = function probe(...args) {
+        calls.push({ receiver: this, args });
+        if (fault !== null) throw fault;
+        return value;
+      };
+      Object.defineProperty(target, name, { configurable: true, enumerable: true, get() { reads += 1; return probe; } });
+      const sent = [{ first: name }, { second: name }, { extra: name }];
+      expect(view[name](...sent)).toBe(value);                       // E4: the return value, by identity
+      expect(reads).toBe(1);                                         // E1: one live read per call
+      expect(calls).toHaveLength(1);
+      expect(calls[0].receiver).toBe(target);                        // E2: the target is the receiver
+      expect(calls[0].args).toHaveLength(3);                         // E3: the arguments, by identity and in order
+      sent.forEach((argument, index) => expect(calls[0].args[index]).toBe(argument));
+      value = undefined;
+      expect(view[name]()).toBeUndefined();                          // E4 with undefined; E3 with no argument
+      expect(reads).toBe(2);                                         // E1: the second call reads again
+      expect(calls).toHaveLength(2);
+      expect(calls[1].receiver).toBe(target);
+      expect(calls[1].args).toHaveLength(0);
+      fault = { thrownBy: name };                                    // E5: an exception of the method, by identity
+      let caught = null;
+      try { view[name](); } catch (error) { caught = error; }
+      expect(caught).toBe(fault);
+      expect(reads).toBe(3);
+      expect(calls).toHaveLength(3);
+      const refusal = { refusedBy: name };                           // E6: an exception of the getter, and no call
+      Object.defineProperty(target, name, { configurable: true, enumerable: true, get() { throw refusal; } });
+      caught = null;
+      try { view[name](); } catch (error) { caught = error; }
+      expect(caught).toBe(refusal);
+      expect(calls).toHaveLength(3);
+      const reached = [];                                            // E7: a later change of the member is observed
+      Object.defineProperty(target, name, { configurable: true, enumerable: true, writable: true, value: () => { reached.push('f1'); } });
+      target[name] = () => { reached.push('f2'); };
+      view[name]();
+      expect(reached).toEqual(['f2']);
+      delete target[name];                                           // E8: a removed member, as a direct call
+      expect(() => view[name]()).toThrow(TypeError);
+    }
+  } finally {
+    Object.defineProperties(target, saved);
+  }
+}
+
+/**
+ * After `shutdown()` has resolved, the clock a relay set received reaches no member of the
+ * clock `target`: a call reads nothing, calls nothing and ends with a `TypeError` (RL1,
+ * RL2), unless `view` is the target itself. Synchronous; arms no timer; the members of the
+ * target are restored.
+ */
+function expectClockReleased(view, target) {
+  const direct = view === target;       // BASE and v4: the relay set holds the caller's clock itself, nothing of the SDK to release
+  const saved = Object.getOwnPropertyDescriptors(target);
+  try {
+    for (const name of ['now', 'setTimer', 'clearTimer']) {
+      let reads = 0;
+      let calls = 0;
+      Object.defineProperty(target, name, { configurable: true, enumerable: true,
+        get() { reads += 1; return () => { calls += 1; }; } });
+      let thrown = null;
+      try { view[name](() => {}, 1); } catch (error) { thrown = error; }
+      expect({ reads, calls }).toEqual(direct ? { reads: 1, calls: 1 } : { reads: 0, calls: 0 });   // RL1
+      if (direct) expect(thrown).toBe(null); else expect(thrown).toBeInstanceOf(TypeError);          // RL2
+    }
+  } finally {
+    Object.defineProperties(target, saved);
+  }
+}
+
 describe('S6 -- drain seams under model B', () => {
   test.each(['throw', 'reject', 'never', 'malformed', 'unknown', 'valid'])(
     'publishDrain: %s cannot prevent bounded stop or cause a normal attempt', async (fault) => {
@@ -2609,14 +2693,29 @@ describe('result check and events with lane doubles', () => {
     const second = makeDoubles();
     await startedWithDoubles(second);
     for (const doubles of [first, second]) {
-      // The same private objects reach every module.
-      expect(doubles.relayOptions.clock).toBe(doubles.outboxOptions.clock);
+      // The same private objects reach every module; the relay set reaches the private clock through its forwarding clock (C-SDK section 8).
+      expectClockForwarding(doubles.relayOptions.clock, doubles.outboxOptions.clock);
       expect(doubles.relayOptions.random).toBe(doubles.outboxOptions.random);
       expect(doubles.receiptsOptions.clock).toBe(doubles.outboxOptions.clock);
       expect(Object.keys(doubles.relayOptions.clock).sort()).toEqual(['clearTimer', 'now', 'setTimer']);
+      expect(Object.keys(doubles.outboxOptions.clock).sort()).toEqual(['clearTimer', 'now', 'setTimer']);
       expect(Object.keys(doubles.relayOptions.random)).toEqual(['nextUint32']);
     }
     expect(first.relayOptions.clock).not.toBe(second.relayOptions.clock);
+    expect(first.outboxOptions.clock).not.toBe(second.outboxOptions.clock);
+    // The clock a relay set received forwards to the private clock of its own client only.
+    for (const [owner, other] of [[first, second], [second, first]]) {
+      const target = owner.outboxOptions.clock;
+      const original = target.now;
+      let probed = 0;
+      target.now = () => { probed += 1; return 0; };
+      try {
+        other.relayOptions.clock.now();
+        expect(probed).toBe(0);
+      } finally {
+        target.now = original;
+      }
+    }
     expect(first.relayOptions.random).not.toBe(second.relayOptions.random);
 
     const { clock, random } = first.relayOptions;
@@ -2646,7 +2745,8 @@ describe('result check and events with lane doubles', () => {
       spy.mockRestore();
     }
 
-    // Caller clock and random objects are handed on as they are, so a later change to a method is seen.
+    // Caller clock and random objects stay live references, so a later change to a method is seen: the relay set reaches
+    // the caller clock through its forwarding clock, every other module holds the caller objects as they are.
     const callerDoubles = makeDoubles();
     const module = await loadClientWith(callerDoubles);
     const manual = manualClock();
@@ -2657,12 +2757,14 @@ describe('result check and events with lane doubles', () => {
     const client = created.value;
     cleanups.push(() => client.shutdown());
     expect((await client.start()).ok).toBe(true);
-    expect(callerDoubles.relayOptions.clock).toBe(manual.clock);
+    expectClockForwarding(callerDoubles.relayOptions.clock, manual.clock);
     expect(callerDoubles.outboxOptions.clock).toBe(manual.clock);
+    expect(callerDoubles.receiptsOptions.clock).toBe(manual.clock);
     expect(callerDoubles.relayOptions.random).toBe(callerRandom);
     callerRandom.nextUint32 = () => 7;
     expect(callerDoubles.relayOptions.random.nextUint32()).toBe(7);
     expect(Object.isFrozen(manual.clock)).toBe(false);
+    expect(Object.isFrozen(callerDoubles.relayOptions.clock)).toBe(false);
   });
 
   test('getDelivery: every call returns a fresh frozen snapshot, array and entries', async () => {
@@ -5334,5 +5436,112 @@ describe('review probe r6 (author): shutdown during a stuck start (regression)',
     } finally {
       jest.useRealTimers();
     }
+  });
+});
+
+describe('G3: the clock of the relay sets (C-SDK section 8)', () => {
+  /**
+   * The lane doubles of the outbox, the receipts and the relay sets, plus pass-through recorders of three real lane
+   * modules: each records the options it is created with and delegates to the real module, imported before the mock.
+   * The real modules are registered again when the test ends.
+   */
+  async function recordedLanes() {
+    const doubles = makeDoubles();
+    await loadClientWith(doubles);   // the real lane modules imported below are linked against these doubles
+    const real = {
+      invite: await import('../../src/sdk/invite.js'),
+      catchUp: await import('../../src/sdk/delivery/catch-up.js'),
+      receive: await import('../../src/sdk/delivery/receive-state.js'),
+    };
+    const recorded = { invitations: null, catchUp: null, receive: null };
+    jest.unstable_mockModule('../../src/sdk/invite.js', () => ({
+      ...real.invite,
+      createInvitations: (options) => { recorded.invitations = options; return real.invite.createInvitations(options); },
+    }));
+    jest.unstable_mockModule('../../src/sdk/delivery/catch-up.js', () => ({
+      ...real.catchUp,
+      createCatchUp: (options) => { recorded.catchUp = options; return real.catchUp.createCatchUp(options); },
+    }));
+    jest.unstable_mockModule('../../src/sdk/delivery/receive-state.js', () => ({
+      ...real.receive,
+      createReceiveState: (options) => { recorded.receive = options; return real.receive.createReceiveState(options); },
+    }));
+    cleanups.push(() => {
+      jest.unstable_mockModule('../../src/sdk/invite.js', () => ({ ...real.invite }));
+      jest.unstable_mockModule('../../src/sdk/delivery/catch-up.js', () => ({ ...real.catchUp }));
+      jest.unstable_mockModule('../../src/sdk/delivery/receive-state.js', () => ({ ...real.receive }));
+      jest.resetModules();
+    });
+    const module = await loadClientWith(doubles);
+    return { doubles, recorded, real, module };
+  }
+
+  /** Identity and session ports with the five members of the invitation methods. */
+  function invitationPorts() {
+    const identity = identityPort();
+    Object.assign(identity.port, { giftWrap: () => null, unwrapGift: () => null });
+    const session = { ...sessionPort(), createKeyPackage: () => new Uint8Array([1]), startSession: () => null, joinSession: () => null };
+    return { identity, session };
+  }
+
+  test('relay sets and invitations get one forwarding clock; every other module keeps the caller clock object', async () => {
+    const { doubles, recorded, module } = await recordedLanes();
+    const manual = manualClock();
+    const callerRandom = { nextUint32: () => 1 };
+    const { identity, session } = invitationPorts();
+    const created = module.createStyxClient(makeConfig({
+      relays: [`ws${SEP}127.0.0.1:7000`], identity: identity.port, session, clock: manual.clock, random: callerRandom,
+    }));
+    expect(created.ok).toBe(true);
+    const client = created.value;
+    cleanups.push(() => client.shutdown());
+    expect((await client.start()).ok).toBe(true);
+    const delivery = doubles.relayOptions;
+    expect(doubles.outboxOptions.clock).toBe(manual.clock);
+    expect(doubles.receiptsOptions.clock).toBe(manual.clock);
+    expect(recorded.catchUp.clock).toBe(manual.clock);
+    // The outcome of publishKeyPackage() is not under test: the call creates the invitations and their relay set.
+    await client.publishKeyPackage();
+    const invitation = doubles.relayOptions;
+    expect(invitation.filter).toEqual({ kinds: [4743], authors: [identity.publicKey] });
+    expect(recorded.invitations.clock).toBe(delivery.clock);
+    expect(invitation.clock).toBe(delivery.clock);
+    expectClockForwarding(delivery.clock, manual.clock);
+    expect(doubles.outboxOptions.random).toBe(callerRandom);
+    expect(delivery.random).toBe(callerRandom);
+    expect(recorded.invitations.random).toBe(callerRandom);
+    // A publication through the relay-set double: whatever the client armed for it ends with the call.
+    expect(doubles.receiptsOptions.publishReceipt({ id: 'r' })).toBeUndefined();
+    expectClockForwarding(delivery.clock, manual.clock);
+    expect((await client.shutdown()).ok).toBe(true);
+    expect(manual.timers.size).toBe(0);
+    expectClockReleased(delivery.clock, manual.clock);
+  });
+
+  test('receive state keeps the caller clock object', async () => {
+    const { doubles, recorded, real, module } = await recordedLanes();
+    const manual = manualClock();
+    const callerRandom = { nextUint32: () => 1 };
+    const { identity, session } = invitationPorts();
+    Object.assign(session, { openCandidate: () => null, isKnownSender: () => true });
+    const written = () => ({ revision: 1, storedBytes: 0 });
+    const config = makeConfig({
+      relays: [`ws${SEP}127.0.0.1:7000`], identity: identity.port, session, clock: manual.clock, random: callerRandom,
+    });
+    config.ports.receiveState = {
+      // A valid empty snapshot for the identity and scope asked for.
+      load: ({ identity: key, scope }) => ({
+        schema: real.receive.RECEIVE_SCHEMA, identity: key, scope, revision: 0, storedBytes: 0,
+        cursors: [], pending: [], ready: [], acknowledged: [], receiptsDue: [], seen: [],
+      }),
+      stage: written, commit: written, ack: written, receiptDone: written, commitCursor: written, resolve: written,
+    };
+    const created = module.createStyxClient(config);
+    expect(created.ok).toBe(true);
+    const client = created.value;
+    cleanups.push(() => client.shutdown());
+    expect((await client.start()).ok).toBe(true);
+    expect(recorded.receive.clock).toBe(manual.clock);
+    expectClockForwarding(doubles.relayOptions.clock, manual.clock);
   });
 });

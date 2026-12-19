@@ -119,11 +119,11 @@ describe('StyxChat binds each stored session to its own contact', () => {
     expect(reloaded.me.pubkey).toBe(me);
     expect(reloaded._engine.session(CAROL)).toBeFalsy();
     expect(reloaded._engine.peerIdentity(BOB)).toBe(BOB);
-    // Bob's reloaded session is Bob's alone and keeps working in both directions.
-    expect(dec(bob.session(me).decrypt(reloaded._engine.session(BOB).encrypt(enc('to bob'))).plaintext))
-      .toBe('to bob');
-    expect(dec(reloaded._engine.session(BOB).decrypt(bob.session(me).encrypt(enc('from bob'))).plaintext))
-      .toBe('from bob');
+    // Checked metadata remains readable; the restored capability cannot resume.
+    expect(() => reloaded._engine.session(BOB).encrypt(enc('to bob')))
+      .toThrow(expect.objectContaining({ code: 'RECOVERY_REQUIRED' }));
+    expect(() => reloaded._engine.session(BOB).decrypt(bob.session(me).encrypt(enc('from bob'))))
+      .toThrow(expect.objectContaining({ code: 'RECOVERY_REQUIRED' }));
   });
 
   test('a Welcome whose group cannot be verified after the join is rejected and spends the invite', async () => {
@@ -163,7 +163,7 @@ describe('StyxChat binds each stored session to its own contact', () => {
     const reloaded = await appChat(backend, 'binding-4b');
     expect(reloaded._engine.peerIdentity(BOB)).toBe(BOB);
     expect(reloaded._engine.peerIdentity(CAROL)).toBe(CAROL);
-    expect(dec(carol.session(me).decrypt(reloaded._engine.session(CAROL).encrypt(enc('to carol'))).plaintext))
-      .toBe('to carol');
+    expect(() => reloaded._engine.session(CAROL).encrypt(enc('to carol')))
+      .toThrow(expect.objectContaining({ code: 'RECOVERY_REQUIRED' }));
   });
 });

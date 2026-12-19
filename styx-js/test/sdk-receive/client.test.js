@@ -48,13 +48,14 @@ async function relays(count, options = []) {
 
 /** One SDK client run of `who` over `rs`; shut down at the end of the test. */
 async function run(who, rs, { hooks, clock = testClock, onMessage, receiptMode } = {}) {
-  const receiver = who.instance(hooks ? { hooks } : {});
+  const runtimeHooks = hooks ?? {};
+  const receiver = who.instance({ hooks: runtimeHooks });
   const ports = counted(receiver);
   const h = makeClient({ urls: rs.map((r) => r.url), keys: who.keys, ports, clock, receiptMode });
   cleanups.push(() => h.client.shutdown());
   const started = await h.start({ onMessage });
   expect(started.ok).toBe(true);
-  return { ...h, receiver, calls: ports.calls };
+  return { ...h, receiver, runtimeHooks, calls: ports.calls };
 }
 
 /** The id of the kind-4741 event carrying `label` that Alice's client sends to Bob now. */
@@ -102,18 +103,18 @@ async function invited(rs) {
   expect(sent.ok).toBe(true);
   expect(await accepting).toEqual({ ok: true, value: { inviter: alice.identity } });
   const bindings = b.receiver.inspect().bindings;
-  await b.client.shutdown(); // one client owns one receive state: each test starts its own run of Bob
-  return { alice, bob, a, bindings };
+  return { alice, bob, a, b, bindings };
 }
 
 describe('invitation and restart with the reference receiver (criterion 14)', () => {
-  test('the invitee restarts before any message: the first message is verified, delivered once, acknowledged', async () => {
+  test('fresh invitee verifies and acknowledges once; restart preserves binding and denies reply', async () => {
     const rs = await relays(2);
-    const { alice, bob, a, bindings } = await invited(rs);
+    const { alice, bob, a, b, bindings } = await invited(rs);
     expect(bindings).toEqual([{ peer: alice.identity, groupId: null }]);
     let b2;
     const acked = [];
-    b2 = await run(bob, rs, { onMessage: async (m) => { acked.push(await b2.client.acknowledgeMessage({ eventId: m.eventId })); } });
+    b2 = b;
+    await b.client.onEvent(async (m) => { if (m.kind === 'MESSAGE_RECEIVED') acked.push(await b2.client.acknowledgeMessage({ eventId: m.eventId })); });
     expect(b2.receiver.inspect().bindings).toEqual([{ peer: alice.identity, groupId: null }]);
     const sent = await a.client.send({ recipient: bob.identity, payload: text('first') });
     expect(sent.ok).toBe(true);
@@ -130,21 +131,19 @@ describe('invitation and restart with the reference receiver (criterion 14)', ()
       && e.state === 'RECIPIENT_RECEIPT_RECEIVED'))).toBe(true);
     expect(await until(() => b2.calls.receiptDone.length === 1)).toBe(true);
     await b2.client.shutdown();
-    // A further restart loads the completed binding: Bob can now reply first.
+    // A restart preserves checked metadata but cannot emit a reply.
     const b3 = await run(bob, rs);
     expect(b3.receiver.inspect().bindings).toEqual([{ peer: alice.identity, groupId }]);
     expect(b3.messages()).toEqual([]); // acknowledged: never delivered again
     const back = await b3.client.send({ recipient: alice.identity, payload: text('reply') });
-    expect(back.ok).toBe(true);
-    expect(await until(() => a.messages().length === 1)).toBe(true);
-    expect(untext(a.messages()[0].payload)).toBe('reply');
+    expect(back).toEqual({ ok: false, code: 'E_SDK_SESSION_FAILED' });
+    expect(a.messages()).toEqual([]);
     expect(b3.calls.open).toHaveLength(0); // the first message is not opened again after restart
   });
 
   test('an unacknowledged message is delivered again after restart, without opening it again', async () => {
     const rs = await relays(1);
-    const { bob, a, alice } = await invited(rs);
-    const b = await run(bob, rs);
+    const { bob, a, alice, b } = await invited(rs);
     await a.client.send({ recipient: bob.identity, payload: text('keep') });
     expect(await until(() => b.messages().length === 1)).toBe(true);
     await b.client.shutdown();
@@ -153,18 +152,18 @@ describe('invitation and restart with the reference receiver (criterion 14)', ()
     expect(b2.messages()[0]).toMatchObject({ sender: alice.identity, eventId: b.messages()[0].eventId });
     expect(untext(b2.messages()[0].payload)).toBe('keep');
     expect(b2.calls.open).toHaveLength(0);
-    expect((await b2.client.acknowledgeMessage({ eventId: b2.messages()[0].eventId })).ok).toBe(true);
+    expect(await b2.client.acknowledgeMessage({ eventId: b2.messages()[0].eventId }))
+      .toEqual({ ok: false, code: 'E_SDK_RECEIVE_STATE_FAILED' });
+    expect(b2.calls.receiptDone).toHaveLength(0);
   });
 });
 
 describe('H17 with the port on the real engine (criterion 13) and transient faults (criterion 7)', () => {
   test('(a) a retry, then a copy from a second relay: retried and delivered exactly once, staged once', async () => {
     const rs = await relays(2);
-    const { bob, a } = await invited(rs);
+    const { bob, a, b } = await invited(rs);
     let failures = 1;
-    const b = await run(bob, rs, {
-      hooks: { beforeCandidate: () => { if (failures > 0) { failures -= 1; throw new Error('transient'); } } },
-    });
+    Object.assign(b.runtimeHooks, { beforeCandidate: () => { if (failures > 0) { failures -= 1; throw new Error('transient'); } } });
     holdTestClock(); // no periodic pass from here: only the copy can trigger the retry
     rs[1].state.silent = true; // the second relay keeps its copy until the first attempt has failed
     const id = await sentId(a, rs, bob, 'h17-a');
@@ -184,11 +183,9 @@ describe('H17 with the port on the real engine (criterion 13) and transient faul
 
   test('(b) a retry without any copy is retried by the periodic pass after its budget renews', async () => {
     const rs = await relays(1);
-    const { bob, a } = await invited(rs);
+    const { bob, a, b } = await invited(rs);
     let failures = 1;
-    const b = await run(bob, rs, {
-      hooks: { beforeCandidate: () => { if (failures > 0) { failures -= 1; throw new Error('transient'); } } },
-    });
+    Object.assign(b.runtimeHooks, { beforeCandidate: () => { if (failures > 0) { failures -= 1; throw new Error('transient'); } } });
     const release = holdTestClock(); // no periodic pass until the first attempt has failed
     await a.client.send({ recipient: bob.identity, payload: text('h17-b') });
     expect(await until(() => b.calls.opened.length === 1)).toBe(true);
@@ -203,17 +200,15 @@ describe('H17 with the port on the real engine (criterion 13) and transient faul
 
   test('(d) many copies of a PENDING id after its in-run retry open nothing more before the next interval', async () => {
     const rs = await relays(4, [{}, { delayMs: 60 }, { delayMs: 120 }, { delayMs: 180 }]);
-    const { bob, a } = await invited(rs);
+    const { bob, a, b } = await invited(rs);
     // The first message this run opens is the target (nothing else is sent before it); only it fails.
     const target = { hex: null, failing: true };
-    const b = await run(bob, rs, {
-      hooks: {
+    Object.assign(b.runtimeHooks, {
         beforeCandidate: ({ ciphertext }) => {
           const hex = Buffer.from(ciphertext).toString('hex');
           if (target.hex === null) target.hex = hex;
           if (target.failing && hex === target.hex) throw new Error('still failing');
         },
-      },
     });
     const release = holdTestClock(); // no periodic pass during the copies and the barrier
     const id = await sentId(a, rs, bob, 'h17-d');
@@ -233,8 +228,7 @@ describe('H17 with the port on the real engine (criterion 13) and transient faul
 
   test('(c) a copy of a READY or acknowledged id is dropped without openCandidate', async () => {
     const rs = await relays(2);
-    const { bob, a } = await invited(rs);
-    const b = await run(bob, rs);
+    const { bob, a, b } = await invited(rs);
     holdTestClock(); // no periodic pass or catch-up during the copies and the barriers
     const id = await sentId(a, rs, bob, 'h17-c');
     const hex = hexOf(rs, id);
@@ -257,12 +251,10 @@ describe('H17 with the port on the real engine (criterion 13) and transient faul
 
   test('criterion 7: an openCandidate that outlives the port-call timeout leaves the entry PENDING and MLS unchanged; a later trigger delivers it once', async () => {
     const rs = await relays(1);
-    const { bob, a } = await invited(rs);
+    const { bob, a, b } = await invited(rs);
     let slow = true;
-    const b = await run(bob, rs, {
-      // An injected delay longer than the port-call timeout, a host timer of 6 000 ms armed before the call.
-      hooks: { beforeCandidate: async () => { if (slow) { slow = false; await sleep(6_500); } } },
-    });
+    // An injected delay longer than the original 6 000 ms port-call timeout.
+    Object.assign(b.runtimeHooks, { beforeCandidate: async () => { if (slow) { slow = false; await sleep(6_500); } } });
     await a.client.send({ recipient: bob.identity, payload: text('slow') });
     expect(await until(() => b.calls.open.length === 1)).toBe(true);
     // The SDK abandons the call after the port-call timeout (6 000 ms of host time).

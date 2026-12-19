@@ -1,3 +1,4 @@
+import { isArchiveOnly, linkContainment } from '../crypto/mls/archive-only.js';
 /**
  * The early-lane SDK client (card I-SDK): the assembly of the delivery layer
  * behind the public interface of C-SDK (docs/architecture/m3/sdk-interface.md).
@@ -1132,6 +1133,9 @@ function buildClient(settings) {
   const ports = {
     storage: settings.storage, session: settings.session, identity: settings.identity, receiveState: settings.receiveState,
   };
+  const containment = linkContainment({}, ports.session);
+  linkContainment(containment, ports.receiveState);
+  const contained = () => isArchiveOnly(containment);
   let clock = settings.clock !== null ? settings.clock : createDefaultClock();
   let random = settings.random !== null ? settings.random : createDefaultRandom();
   const readSendResult = readItemResult(new Set(['QUEUED']));
@@ -1410,6 +1414,121 @@ function buildClient(settings) {
     await disposeRelaySet(held);
   }
 
+  /* --- the clock of the relay sets (C-SDK section 8) ---------------------- */
+
+  /**
+   * Non-null only while this file is inside `publish` of a relay set: the
+   * attempt timeout that `publishOnRelaySet` armed for that publication.
+   */
+  let reservation = null;
+  /** Attempt timeouts armed on the clock by `publishOnRelaySet` that no relay set took. */
+  const parked = new Set();
+
+  /**
+   * The clock object of the relay sets, the delivery relay set and those of
+   * the invitation operations: the one exception to C-SDK section 8. It is an
+   * ordinary object with three own functions that do not depend on their
+   * receiver. Outside a reservation each call reads the member of the same
+   * name on the client's clock, calls it with the clock as receiver and the
+   * arguments received, and returns its value or lets its exception through,
+   * so a later change of a member is observed. The clock is read from the
+   * `clock` binding at every call: once `shutdown()` step (5) released the
+   * port, a call reaches no member of the clock and ends with a `TypeError`.
+   */
+  const relayClock = {
+    now: (...args) => {
+      const port = clock;
+      return Reflect.apply(port.now, port, args);
+    },
+    setTimer: (...args) => {
+      const slot = reservation;
+      if (slot === null || slot.taken) {
+        const port = clock;
+        return Reflect.apply(port.setTimer, port, args);
+      }
+      // The attempt timeout of the publication being entered: the relay set
+      // takes the handle armed before it was entered, with no call to the clock.
+      slot.taken = true;
+      if (slot.refused) throw new TypeError('clock.setTimer refused');
+      slot.target = args[0];
+      // A clock that fired inside `setTimer` would have run the callback there.
+      if (slot.fired) args[0]();
+      return slot.handle;
+    },
+    clearTimer: (...args) => {
+      const port = clock;
+      return Reflect.apply(port.clearTimer, port, args);
+    },
+  };
+
+  /**
+   * The only way this file enters `publish` of a relay set. The attempt timeout
+   * of the publication is armed here, on the clock, before the relay set is
+   * entered, with a containment check before `setTimer` is read, after it is
+   * read and after it is called. Once the client is contained the member is not
+   * called and the relay set is not entered, so no socket write of the event
+   * starts, and the call is `{ settled: 'halted' }`. Otherwise the relay set
+   * takes the armed handle through `relayClock`. A handle armed and not taken
+   * is parked: it is forgotten when it fires, and `shutdown()` clears it once.
+   *
+   * @param {unknown} set
+   * @param {unknown} event
+   * @param {() => boolean} [halted] read after the lookup, before the call
+   * @returns {object} as `crossBoundary`
+   */
+  function publishOnRelaySet(set, event, halted = never) {
+    let method;
+    try {
+      method = lookUpMember(set, 'publish', false);
+    } catch {
+      return CALL_ERROR;
+    }
+    try {
+      if (halted()) return CALL_HALTED;
+    } catch {
+      return CALL_HALTED;
+    }
+    if (typeof method !== 'function') return CALL_ERROR;
+    // During the stop the relay set is frozen and arms nothing.
+    if (stopping) return crossCall(method, set, [event]);
+    if (contained()) return CALL_HALTED;
+    const slot = { taken: false, refused: false, armed: false, fired: false, handle: undefined, target: null };
+    const fire = () => {
+      slot.fired = true;
+      parked.delete(slot);
+      if (slot.target !== null) slot.target();
+    };
+    let arm;
+    try {
+      arm = clock.setTimer;
+    } catch {
+      slot.refused = true;
+    }
+    if (contained()) return CALL_HALTED;
+    if (!slot.refused) {
+      try {
+        slot.handle = Reflect.apply(arm, clock, [fire, delivery.perRelayTimeoutMs]);
+        slot.armed = true;
+      } catch {
+        slot.refused = true;
+      }
+    }
+    if (contained()) {
+      if (slot.armed && !slot.fired) parked.add(slot);
+      return CALL_HALTED;
+    }
+    reservation = slot;
+    let published;
+    try {
+      published = crossCall(method, set, [event]);
+    } finally {
+      reservation = null;
+    }
+    // A relay set frozen by a re-entrant `shutdown()` took no handle.
+    if (!slot.taken && slot.armed && !slot.fired) parked.add(slot);
+    return published;
+  }
+
   /**
    * The outbound seam: one relay-set attempt per outbox attempt. The attempt
    * is checked before the outbox uses it (C-SDK section 5.3): closed slots
@@ -1425,7 +1544,9 @@ function buildClient(settings) {
    * @param {object} held
    */
   const publishSeam = (held) => (event) => {
-    const published = crossBoundary(held.relaySet, 'publish', [event]);
+    if (contained()) throw new Error('RECOVERY_REQUIRED');
+    const published = publishOnRelaySet(held.relaySet, event);
+    if (published.settled === 'halted') throw new Error('RECOVERY_REQUIRED');
     if (published.settled !== 'value') throw new TypeError('relay-set publication failed');
     const attempt = published.value;
     const verdict = checkAttempt(attempt, event);
@@ -1608,6 +1729,7 @@ function buildClient(settings) {
    * @param {object} held
    */
   const publishReceiptSeam = (held) => (receipt) => {
+    if (contained()) return undefined;
     if (stopping) {
       // S6 is synchronous and void: never create an attempt during the drain.
       const drained = crossBoundary(held.relaySet, 'publishDrain', [receipt]);
@@ -1618,7 +1740,7 @@ function buildClient(settings) {
       // not an acknowledgement; crossBoundary consumes promise rejections.
       return undefined;
     }
-    const published = crossBoundary(held.relaySet, 'publish', [receipt]);
+    const published = publishOnRelaySet(held.relaySet, receipt);
     if (published.settled !== 'value') return undefined;
     const attempt = published.value;
     if (attempt === null || typeof attempt !== 'object') return undefined;
@@ -1649,8 +1771,8 @@ function buildClient(settings) {
         }
       },
       publish: (receipt, onAccepted) => {
-        if (stopping || held.relaySet === null) return false;
-        const published = crossBoundary(held.relaySet, 'publish', [receipt]);
+        if (contained() || stopping || held.relaySet === null) return false;
+        const published = publishOnRelaySet(held.relaySet, receipt);
         if (published.settled !== 'value') return false;
         const attempt = published.value;
         if (checkAttempt(attempt, receipt) !== 'ok') {
@@ -1669,6 +1791,9 @@ function buildClient(settings) {
           for (const gate of ['acceptGate', 'latePublishGate']) setThroughBoundary(attempt, gate, () => false);
           return false;
         }
+        // The attempt stays live: a relay that connects within its timeout is
+        // sent the receipt only while the client is not contained.
+        setThroughBoundary(attempt, 'latePublishGate', () => !contained());
         let reported = false;
         crossBoundary(attempt, 'onOutcome', [(relayIndex, outcome) => {
           if (reported || outcome !== 'ACCEPTED') return;
@@ -1682,7 +1807,7 @@ function buildClient(settings) {
         return true;
       },
       drain: (receipt) => {
-        if (held.relaySet === null) return;
+        if (contained() || held.relaySet === null) return;
         crossBoundary(held.relaySet, 'publishDrain', [receipt]);
       },
     });
@@ -1733,6 +1858,7 @@ function buildClient(settings) {
 
     // (1) The outbox, with the caller's port objects themselves.
     const createdOutbox = crossCall(createOutbox, undefined, [{
+      containment,
       delivery,
       relayCount,
       storage: ports.storage,
@@ -1744,7 +1870,7 @@ function buildClient(settings) {
       onEvent: sink,
     }]);
     if (!isModuleCall(createdOutbox)) return fail(SdkResultCode.E_SDK_INTERNAL);
-    held.outbox = createdOutbox.value;
+    held.outbox = linkContainment(createdOutbox.value, containment);
 
     // (2) The store must hold no item.
     const inspected = valueOfCall(await crossBoundaryAsync(held.outbox, 'inspectStore', [], {
@@ -1798,6 +1924,7 @@ function buildClient(settings) {
     // section 8.5, C-DLV section 7.4).
     if (ports.receiveState !== null) {
       const createdReceive = crossCall(createReceiveState, undefined, [{
+        containment,
         port: ports.receiveState,
         session: ports.session,
         identity: ports.identity,
@@ -1814,7 +1941,7 @@ function buildClient(settings) {
         deliver: deliverReady,
       }]);
       if (!isModuleCall(createdReceive)) return fail(SdkResultCode.E_SDK_INTERNAL);
-      held.receive = createdReceive.value;
+      held.receive = linkContainment(createdReceive.value, containment);
       const loading = await crossBoundaryAsync(held.receive, 'load', [], { timeoutMs: 2 * P });
       if (stopping) return fail(SdkResultCode.E_SDK_CLIENT_STOPPED);
       if (loading.settled !== 'value') return fail(SdkResultCode.E_SDK_RECEIVE_STATE_FAILED);
@@ -1847,7 +1974,7 @@ function buildClient(settings) {
     held.catchUp = createdCatchUp.value;
     const createdSet = crossCall(createRelaySet, undefined, [{
       relays: [...relays],
-      clock,
+      clock: relayClock,
       random,
       perRelayTimeoutMs: delivery.perRelayTimeoutMs,
       subscriptionId,
@@ -1877,6 +2004,7 @@ function buildClient(settings) {
       return fail(SdkResultCode.E_SDK_INTERNAL);
     }
     const createdReceipts = crossCall(createReceipts, undefined, [{
+      containment,
       identity: ports.identity,
       session: ports.session,
       clock,
@@ -1889,7 +2017,7 @@ function buildClient(settings) {
       ...(held.receive !== null ? { receiveState: held.receive } : {}),
     }]);
     if (!isModuleCall(createdReceipts)) return fail(SdkResultCode.E_SDK_INTERNAL);
-    held.receipts = createdReceipts.value;
+    held.receipts = linkContainment(createdReceipts.value, containment);
     // A rejection (or a returned thenable that fails) is a failed call, as for
     // every other seam call; the value itself is not a lane result.
     const subscribed = await crossBoundaryAsync(held.relaySet, 'onFrame', [(frame) => {
@@ -2010,7 +2138,7 @@ function buildClient(settings) {
 
   async function send(argument) {
     try {
-      const refused = admitRunningCall() ?? admitProviderMutation();
+      const refused = admitRunningCall() ?? (contained() ? failure(SdkResultCode.E_SDK_SESSION_FAILED) : null) ?? admitProviderMutation();
       if (refused !== null) return refused;
       let fields;
       try {
@@ -2021,7 +2149,7 @@ function buildClient(settings) {
       if (fields === null) return failure(SdkResultCode.E_SDK_INVALID_ARGUMENT);
       // Reading the argument may have run caller code (a `Proxy` trap) that
       // stopped the client: the state rule is read again.
-      const stoppedMeanwhile = admitRunningCall() ?? admitProviderMutation();
+      const stoppedMeanwhile = admitRunningCall() ?? (contained() ? failure(SdkResultCode.E_SDK_SESSION_FAILED) : null) ?? admitProviderMutation();
       if (stoppedMeanwhile !== null) return stoppedMeanwhile;
       const payload = fields.payload;
       // The byte count through the intrinsic brand check, never through the
@@ -2124,18 +2252,28 @@ function buildClient(settings) {
       const refused = admitRunningCall();
       if (refused !== null) return refused;
       if (!settings.invitationsConfigured) return failure(SdkResultCode.E_SDK_NOT_CONFIGURED);
+      if (contained()) return failure(SdkResultCode.E_SDK_SESSION_FAILED);
       const blocked = admitProviderMutation();
       if (blocked !== null) return blocked;
       if (invitations === null) {
         const made = crossCall(createInvitations, undefined, [{
-          relays, delivery, identity: ports.identity, session: ports.session, clock, random,
+          containment, relays, delivery, identity: ports.identity, session: ports.session, clock: relayClock, random,
           publicKey: modules.publicKey, scan: scanClosedSlots, checkAttempt,
-          call: (holder, method, args, timeoutMs) => crossBoundaryAsync(holder, method, args, {
-            timeoutMs, halted: () => stopping && method !== 'dispose', track: trackPortCall,
-          }),
+          call: (holder, method, args, timeoutMs) => {
+            const halted = () => (stopping && method !== 'dispose') || (contained() && method !== 'dispose');
+            if (method !== 'publish') return crossBoundaryAsync(holder, method, args, { timeoutMs, halted, track: trackPortCall });
+            // A publication enters its relay set as every other one of this file
+            // does, and its attempt publishes late only while the client is not
+            // contained.
+            return settleCall(() => {
+              const published = publishOnRelaySet(holder, args[0], halted);
+              if (published.settled === 'value') setThroughBoundary(published.value, 'latePublishGate', () => !contained());
+              return published;
+            }, { timeoutMs, track: trackPortCall });
+          },
         }]);
         if (!isModuleCall(made)) return failure(SdkResultCode.E_SDK_INTERNAL);
-        invitations = made.value;
+        invitations = linkContainment(made.value, containment);
       }
       const codes = new Set([
         'E_SDK_INVALID_ARGUMENT', 'E_SDK_NO_RELAY_AVAILABLE', 'E_SDK_SESSION_FAILED',
@@ -2289,6 +2427,16 @@ function buildClient(settings) {
     } catch {
       // Faults never prevent the effects of the stop (C-SDK section 4.2).
     }
+    // The attempt timeouts armed for a publication that no relay set took are
+    // cleared once each, after the relay sets were disposed.
+    for (const slot of parked) {
+      try {
+        Reflect.apply(clock.clearTimer, clock, [slot.handle]);
+      } catch {
+        // As for a clock that refuses.
+      }
+    }
+    parked.clear();
 
     // Step (5).
     if (lost === null) lost = held !== null && held.outbox !== null ? lostEventsDuringShutdown : 0;
@@ -2315,7 +2463,7 @@ function buildClient(settings) {
     return success(Object.freeze({ clientState: 'STOPPED', lost }));
   }
 
-  return Object.freeze({
+  return linkContainment(Object.freeze({
     start, send, getDelivery, cancel, onEvent, shutdown, publishKeyPackage, invite, acceptInvite, acknowledgeMessage,
-  });
+  }), containment);
 }

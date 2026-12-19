@@ -1,12 +1,8 @@
-# Scenario `restartRecovery` — durable reception across stop, restart and crash with `ports.receiveState`
+# Scenario `restartRecovery` — managed archive containment after stop, restart and crash
 
-Purpose item: **the conditional durable-receive exception of C-SDK and C-DLV, exercised against the
-experimental Node reference receiver**. This is the only record of the set that declares the cross-restart
-claim, and it declares it only under the condition the two documents state: a client configured with
-`ports.receiveState` and a caller that meets the caller semantics of the session port and of the
-receive-state port. The harness is `referenceReceiver`: the reference receiver and its tests, the two trees of
-the import exception for the reference receiver, with the real MLS engine, the immutable vendored WASM, the SDK
-client and one loopback relay.
+The schema and timeline/kill-point inventory remain v1. G3 explicitly removes ordinary
+cross-restart MLS liveness for the shipped managed receiver. Existing archived data remain
+persistent; this record makes no passing `crossRestart` liveness claim.
 
 <!-- styx-m3-scenario:v1:start -->
 ```json
@@ -15,34 +11,34 @@ client and one loopback relay.
   "closed": true,
   "scenarioId": "restartRecovery",
   "purposeItem": "restartRecovery",
-  "title": "With ports.receiveState over the reference receiver, a recipient stopped at any write step or inside openCandidate recovers every staged event, opens no committed id again and settles; resolve is read-only; an older copy of the archive is not detected",
+  "title": "With ports.receiveState over the managed reference receiver, restart preserves archived data and denies MLS processing and emission; no ordinary trusted resume",
   "harnessScenarios": [
     "referenceReceiver"
   ],
   "contracts": {
     "sdkInterface": {
       "path": "docs/architecture/m3/sdk-interface.md",
-      "sha256": "b432b8ab67a9aef965f6fcc3270ebd3785b4e122028aec4b57524435a08f3dbf"
+      "sha256": "1a92d4988256dccff5158ca5d36783a2c801afc0b23c04a39b31acd582766a88"
     },
     "deliveryLayer": {
       "path": "docs/architecture/m3/delivery-layer.md",
-      "sha256": "ad0cae8f621260c061cf509a350ba3ac290cadac88f275ff077bc8642c79b77c"
+      "sha256": "64015baaf33779a3640d6a64dfa2278a493af8028a232001d06ae9510f768c18"
     }
   },
   "clauses": [
-    "C-SDK §2",
-    "C-SDK §4.2",
-    "C-SDK §7.1",
-    "C-SDK §8.2",
-    "C-SDK §8.5",
-    "C-SDK §9",
-    "C-DLV §5.4",
-    "C-DLV §7.4"
+    "C-SDK \u00a72",
+    "C-SDK \u00a74.2",
+    "C-SDK \u00a77.1",
+    "C-SDK \u00a78.2",
+    "C-SDK \u00a78.5",
+    "C-SDK \u00a79",
+    "C-DLV \u00a75.4",
+    "C-DLV \u00a77.4"
   ],
   "nonClaims": {
     "exactlyOnce": false,
     "ordering": false,
-    "crossRestart": true,
+    "crossRestart": false,
     "unboundedRetransmission": false,
     "relayAcceptanceDistinctFromReceipt": true,
     "receiptProvesReading": false,
@@ -55,13 +51,13 @@ client and one loopback relay.
     "metadataProtection": false
   },
   "durableReceive": {
-    "requires": "ports.receiveState and the caller semantics of sections 8.2 and 8.5",
+    "requires": "ports.receiveState with fresh live runtime authority; persisted reopen is ARCHIVE_ONLY under G3",
     "kinds": [
       4741
     ],
-    "stagedEventRecoverableAcrossRestartAndCrash": true,
+    "stagedEventRecoverableAcrossRestartAndCrash": false,
     "committedIdOpenedAgain": false,
-    "redeliveredUntilAcknowledged": true,
+    "redeliveredUntilAcknowledged": false,
     "beforeStage": "relay-dependent",
     "outboundResume": false,
     "completeness": false,
@@ -80,20 +76,20 @@ client and one loopback relay.
       "harness": "referenceReceiver",
       "preconditions": [
         "The sender and the recipient each use an SDK client whose ports.session and ports.receiveState are the reference receiver of their own archive, with the real MLS engine and the immutable vendored WASM.",
-        "The two parties are joined in one MLS 1:1 group through the session ports before any message is sent; the recipient's binding is an invitee binding, completed by the first message.",
+        "The recipient creates and joins fresh authority inside the process that will be killed. No live capability originates from persisted state.",
         "One loopback relay on 127.0.0.1 with an ephemeral port stores every event and serves stored matches on each new subscription; it is the only relay of both clients.",
-        "The sender's clock port is held while the recipient's processes run, so no deadline or periodic pass of the sender depends on how long those processes take; every wait of the oracle is a wait for an event, bounded only by a hang guard. Each recipient process pauses 50 ms before its orderly stop, after every condition the oracle reads has been reached; no invariant depends on that pause.",
+        "Each process uses the injected clock held during port calls; every oracle wait is event-driven. The sender clock is held while recipient processes run. A final 50 ms pause is independent of the invariants.",
         "One execution of the timeline is one kill point: every rewrite operation of the reference receiver at every named write step, and openCandidate, each in a fresh pair of archives; the n-th rewrite is the first for seal and commitCursor and the first, second or third for the others, by repetition."
       ],
       "clauses": [
-        "C-DLV §5.4",
-        "C-DLV §7.4",
-        "C-SDK §2",
-        "C-SDK §4.2",
-        "C-SDK §7.1",
-        "C-SDK §8.2",
-        "C-SDK §8.5",
-        "C-SDK §9"
+        "C-DLV \u00a75.4",
+        "C-DLV \u00a77.4",
+        "C-SDK \u00a72",
+        "C-SDK \u00a74.2",
+        "C-SDK \u00a77.1",
+        "C-SDK \u00a78.2",
+        "C-SDK \u00a78.5",
+        "C-SDK \u00a79"
       ],
       "setup": {
         "sender": "alice",
@@ -112,52 +108,52 @@ client and one loopback relay.
           "run": "prepare",
           "process": "same",
           "kind": "setup",
-          "detail": "The sender's client starts over its reference receiver, the recipient's archive is created and joined to the sender's group through the session ports, and the sender sends the three messages one at a time, each after the relay has stored the previous one, so the event id of each payload is known. The reference receiver and the crash child process are the two trees of the C-SDK §9 exception.",
+          "detail": "The sender starts fresh. The killed recipient process creates its own archive and live authority, publishes only its KeyPackage to the loopback fixture coordinator and joins the returned Welcome. The sender then sends m0, m1 and m2.",
           "checks": [
-            "C-SDK §8.2",
-            "C-SDK §9"
+            "C-SDK \u00a78.2",
+            "C-SDK \u00a79"
           ]
         },
         {
           "run": "killed",
           "process": "separate",
           "kind": "kill",
-          "detail": "A new process of the recipient starts a client with ports.receiveState over the reference receiver of the archive, receives the stored messages and is stopped by SIGKILL at the kill point of this execution: before the named step of the named rewrite, or inside openCandidate.",
+          "detail": "The fresh recipient is stopped with SIGKILL at every unchanged snapshot rewrite step or inside openCandidate. All pre-kill provider and durable operations retain their original ordering and candidate checks.",
           "checks": [
-            "C-SDK §8.5",
-            "C-DLV §7.4"
+            "C-SDK \u00a78.5",
+            "C-DLV \u00a77.4"
           ]
         },
         {
           "run": "recovered",
           "process": "separate",
           "kind": "restart",
-          "detail": "A further process opens the same archive: load returns the staged and committed entries, the recovery pass opens every PENDING entry once in stage order before the first relay connection, READY entries are emitted again, and the listener acknowledges each message it receives.",
+          "detail": "A new process opens ARCHIVE_ONLY. It reads staged/ready/acknowledged/owed metadata and archived plaintext, performs no pending MLS processing or encrypted writes, and refuses send with E_SDK_SESSION_FAILED.",
           "checks": [
-            "C-SDK §7.1",
-            "C-SDK §8.5",
-            "C-DLV §7.4",
-            "C-SDK §4.2"
+            "C-SDK \u00a77.1",
+            "C-SDK \u00a78.5",
+            "C-DLV \u00a77.4",
+            "C-SDK \u00a74.2"
           ]
         },
         {
           "run": "replied",
           "process": "separate",
           "kind": "restart",
-          "detail": "A third process opens the archive again, sends a reply sealed from the recovered MLS state and waits for its relay acceptance, stops in order, and a fresh receiver instance reads the final durable state.",
+          "detail": "A further process opens the same archive and verifies identical archive state and refusal of a reply. No restored-state ciphertext or fresh receipt is emitted.",
           "checks": [
-            "C-SDK §8.2",
-            "C-SDK §8.5"
+            "C-SDK \u00a78.2",
+            "C-SDK \u00a78.5"
           ]
         },
         {
           "run": "judged",
           "process": "same",
           "kind": "verify",
-          "detail": "The joint oracle reads the logs of the three processes, the final durable state, the sender's events and, from the final archive, the outcome of opening every committed ciphertext again.",
+          "detail": "The joint oracle checks every reached kill point, staged durability, commit-before-delivery order, persisted candidate/provider equivalence across rename, retained acknowledgements and receipt obligations, and byte-identical encrypted archive after both restarts.",
           "checks": [
-            "C-SDK §8.5",
-            "C-DLV §5.4"
+            "C-SDK \u00a78.5",
+            "C-DLV \u00a75.4"
           ]
         }
       ],
@@ -186,7 +182,7 @@ client and one loopback relay.
           "id": "killPointReached",
           "holds": true,
           "checks": [
-            "C-SDK §8.5"
+            "C-SDK \u00a78.5"
           ],
           "detail": "The killed process stops by SIGKILL exactly at the declared point, and the two later processes end normally."
         },
@@ -194,8 +190,8 @@ client and one loopback relay.
           "id": "stagedNotLost",
           "holds": true,
           "checks": [
-            "C-SDK §2",
-            "C-SDK §8.5"
+            "C-SDK \u00a72",
+            "C-SDK \u00a78.5"
           ],
           "detail": "Every stage that returned in the killed process is in the seen set that load returns after the restart."
         },
@@ -203,70 +199,70 @@ client and one loopback relay.
           "id": "committedNotOpenedAgain",
           "holds": true,
           "checks": [
-            "C-SDK §8.2",
-            "C-SDK §8.5"
+            "C-SDK \u00a78.2",
+            "C-SDK \u00a78.5"
           ],
           "detail": "No event id durably committed before the restart reaches openCandidate in a later process."
         },
         {
           "id": "everyMessageDeliveredWithPayload",
-          "holds": true,
+          "holds": false,
           "checks": [
-            "C-SDK §7.1"
+            "C-SDK \u00a77.1"
           ],
-          "detail": "Each of the three messages reaches a listener with its own payload, in one of the three processes."
+          "detail": "Interrupted pending traffic is not processed after restart. Only pre-kill live deliveries have their expected payload and a preceding durable commit."
         },
         {
           "id": "noDeliveryAfterAcknowledgement",
           "holds": true,
           "checks": [
-            "C-SDK §4.2",
-            "C-SDK §7.1"
+            "C-SDK \u00a74.2",
+            "C-SDK \u00a77.1"
           ],
           "detail": "Once an acknowledgement of an id has returned success, that id never reaches a listener again."
         },
         {
           "id": "finalStateSettled",
-          "holds": true,
+          "holds": false,
           "checks": [
-            "C-SDK §8.5",
-            "C-DLV §5.4"
+            "C-SDK \u00a78.5",
+            "C-DLV \u00a75.4"
           ],
-          "detail": "In the final durable state nothing is PENDING, READY or owed, the seen and acknowledged sets are the three sent ids without repetition, and one cursor is stored."
+          "detail": "Pending, ready and owed entries may remain in the archive; restart does not consume them or commit a new cursor."
         },
         {
           "id": "recoveredStateSealsToPeer",
-          "holds": true,
+          "holds": false,
           "checks": [
-            "C-SDK §8.2"
+            "C-SDK \u00a78.2"
           ],
-          "detail": "The reply sealed after the recovery opens at the sender, so the live MLS state was not behind the committed one."
+          "detail": "Recovered state cannot seal to the peer. Public send returns E_SDK_SESSION_FAILED before output effects."
         },
         {
           "id": "checkpointNotBehind",
           "holds": true,
           "checks": [
-            "C-SDK §8.2",
-            "C-SDK §8.5"
+            "C-SDK \u00a78.2",
+            "C-SDK \u00a78.5"
           ],
-          "detail": "From the final archive no committed ciphertext opens again as an application message: the durable MLS checkpoint is not behind the committed entries."
+          "detail": "The serialized archive provider state equals the last candidate/checkpoint known to have crossed rename in the live killed process; denial alone is not the checkpoint oracle."
         },
         {
           "id": "receiptsReachSender",
-          "holds": true,
+          "holds": false,
           "checks": [
-            "C-DLV §7.4"
+            "C-DLV \u00a77.4"
           ],
-          "detail": "Every sent item reaches RECIPIENT_RECEIPT_RECEIVED at the sender: a receipt obligation still due at the kill is published by a later process."
+          "detail": "Only receipts completed before the kill may reach the sender. Obligations interrupted by the kill remain archived and cannot emit after restart."
         }
       ],
       "expectedEvents": [
-        "The recipient's processes emit MESSAGE_RECEIVED with eventId and payload for every sent message, possibly more than once before its acknowledgement.",
-        "The sender's client emits RECIPIENT_RECEIPT_RECEIVED for each of the three items and MESSAGE_RECEIVED for the reply sealed after the recovery."
+        "Only live pre-kill MESSAGE_RECEIVED events follow their durable application commit.",
+        "Every post-restart send is E_SDK_SESSION_FAILED; archive/plaintext metadata remain readable."
       ],
       "notEmitted": [
-        "No call of openCandidate in a restarted process carries the ciphertext of an id committed before the restart.",
-        "No MESSAGE_RECEIVED of an id follows the successful acknowledgement of that id, in the same process or a later one."
+        "No post-restart openCandidate, new ciphertext, encrypted write, outer event, receipt or receiptDone.",
+        "No application delivery from an uncommitted candidate."
       ]
     },
     {
@@ -279,11 +275,11 @@ client and one loopback relay.
         "The recipient's listener acknowledges each message it receives; the sender's clock port is held for the whole timeline, and every wait is a wait for an event."
       ],
       "clauses": [
-        "C-DLV §5.4",
-        "C-DLV §7.4",
-        "C-SDK §4.2",
-        "C-SDK §7.1",
-        "C-SDK §8.5"
+        "C-DLV \u00a75.4",
+        "C-DLV \u00a77.4",
+        "C-SDK \u00a74.2",
+        "C-SDK \u00a77.1",
+        "C-SDK \u00a78.5"
       ],
       "setup": {
         "sender": "alice",
@@ -303,7 +299,7 @@ client and one loopback relay.
           "kind": "setup",
           "detail": "The two archives are created and joined, both clients start, and the sender sends the first message; the second is sent after the first has been acknowledged.",
           "checks": [
-            "C-SDK §8.5"
+            "C-SDK \u00a78.5"
           ]
         },
         {
@@ -312,7 +308,7 @@ client and one loopback relay.
           "kind": "fault",
           "detail": "The first commit takes effect in the reference receiver, but its result does not reach the SDK: the wrapper throws after the write returned, which is an uncertain result. The SDK pauses the receive state and calls resolve at once.",
           "checks": [
-            "C-SDK §8.5"
+            "C-SDK \u00a78.5"
           ]
         },
         {
@@ -321,7 +317,7 @@ client and one loopback relay.
           "kind": "fault",
           "detail": "The second commit never reaches the reference receiver and throws as well. The SDK pauses and calls resolve; after the aborted answer the same commit is presented to the receiver late, and is refused.",
           "checks": [
-            "C-SDK §8.5"
+            "C-SDK \u00a78.5"
           ]
         },
         {
@@ -330,19 +326,19 @@ client and one loopback relay.
           "kind": "verify",
           "detail": "The entry of the second message stays PENDING; the periodic pass retries it after its budget renews, the retry commits and the listener receives and acknowledges the message.",
           "checks": [
-            "C-DLV §7.4",
-            "C-SDK §7.1",
-            "C-SDK §4.2"
+            "C-DLV \u00a77.4",
+            "C-SDK \u00a77.1",
+            "C-SDK \u00a74.2"
           ]
         },
         {
           "run": "restarted",
           "process": "same",
           "kind": "restart",
-          "detail": "A new receiver instance and a new client open the archive; the relay serves both stored copies again, and the first cursor commit of this run marks the point after which every replayed copy was accounted.",
+          "detail": "A new receiver/client opens ARCHIVE_ONLY. It reads the acknowledged entries and emits no MLS input or fresh output; no cursor commit is attempted.",
           "checks": [
-            "C-DLV §5.4",
-            "C-SDK §8.5"
+            "C-DLV \u00a75.4",
+            "C-SDK \u00a78.5"
           ]
         }
       ],
@@ -356,7 +352,7 @@ client and one loopback relay.
           "id": "resolveAnswersCommitted",
           "holds": true,
           "checks": [
-            "C-SDK §8.5"
+            "C-SDK \u00a78.5"
           ],
           "detail": "resolve of the first commit answers committed with that commit's exact application result and payload."
         },
@@ -364,7 +360,7 @@ client and one loopback relay.
           "id": "resolveAnswersAborted",
           "holds": true,
           "checks": [
-            "C-SDK §8.5"
+            "C-SDK \u00a78.5"
           ],
           "detail": "resolve of the second commit, which never reached the receiver, answers aborted."
         },
@@ -372,7 +368,7 @@ client and one loopback relay.
           "id": "resolveRepeatable",
           "holds": true,
           "checks": [
-            "C-SDK §8.5"
+            "C-SDK \u00a78.5"
           ],
           "detail": "The two further calls of resolve made at once after each answer, with the same operation id, return the same answer."
         },
@@ -380,7 +376,7 @@ client and one loopback relay.
           "id": "resolveWritesNothing",
           "holds": true,
           "checks": [
-            "C-SDK §8.5"
+            "C-SDK \u00a78.5"
           ],
           "detail": "Across every resolve call the snapshot file keeps the same SHA-256 and the receiver's write count does not change: resolve is read-only."
         },
@@ -388,7 +384,7 @@ client and one loopback relay.
           "id": "abortedCommitNeverTakesEffect",
           "holds": true,
           "checks": [
-            "C-SDK §8.5"
+            "C-SDK \u00a78.5"
           ],
           "detail": "The late arrival of the aborted commit is refused with E_SDK_RECEIVE_STATE_FAILED and changes neither the snapshot file nor the write count."
         },
@@ -396,8 +392,8 @@ client and one loopback relay.
           "id": "eachMessageDeliveredOnce",
           "holds": true,
           "checks": [
-            "C-SDK §4.2",
-            "C-SDK §7.1"
+            "C-SDK \u00a74.2",
+            "C-SDK \u00a77.1"
           ],
           "detail": "In this run each message reaches the listener once and its acknowledgement succeeds."
         },
@@ -405,8 +401,8 @@ client and one loopback relay.
           "id": "committedNotOpenedAgain",
           "holds": true,
           "checks": [
-            "C-DLV §5.4",
-            "C-SDK §8.5"
+            "C-DLV \u00a75.4",
+            "C-SDK \u00a78.5"
           ],
           "detail": "After the restart neither message reaches openCandidate or the listener again, and the loaded state holds both ids as acknowledged with nothing PENDING."
         }
@@ -429,9 +425,9 @@ client and one loopback relay.
         "The older copy is the snapshot file as it was after the message was committed and before it was acknowledged; it is written back over the authoritative file between two runs, and every wait is a wait for an event."
       ],
       "clauses": [
-        "C-SDK §4.2",
-        "C-SDK §7.1",
-        "C-SDK §8.5"
+        "C-SDK \u00a74.2",
+        "C-SDK \u00a77.1",
+        "C-SDK \u00a78.5"
       ],
       "setup": {
         "sender": "alice",
@@ -448,20 +444,20 @@ client and one loopback relay.
           "run": "prepare",
           "process": "same",
           "kind": "setup",
-          "detail": "The two archives are created and joined, the recipient's first client receives the message without acknowledging it and stops in order, and a copy of the snapshot file is kept.",
+          "detail": "Fresh live parties join and deliver the message. A snapshot is kept after commit and before acknowledgement while the same authority remains live.",
           "checks": [
-            "C-SDK §7.1",
-            "C-SDK §8.5"
+            "C-SDK \u00a77.1",
+            "C-SDK \u00a78.5"
           ]
         },
         {
           "run": "acknowledged",
           "process": "same",
-          "kind": "restart",
-          "detail": "A new receiver instance and a new client open the archive; the message is emitted again and the listener acknowledges it.",
+          "kind": "verify",
+          "detail": "The original live recipient acknowledges the message and durably removes its active plaintext. No persisted state is reactivated.",
           "checks": [
-            "C-SDK §4.2",
-            "C-SDK §7.1"
+            "C-SDK \u00a74.2",
+            "C-SDK \u00a77.1"
           ]
         },
         {
@@ -470,7 +466,7 @@ client and one loopback relay.
           "kind": "verify",
           "detail": "A fresh receiver instance loads the archive: the id is acknowledged and its payload is in no READY or PENDING entry.",
           "checks": [
-            "C-SDK §8.5"
+            "C-SDK \u00a78.5"
           ]
         },
         {
@@ -479,17 +475,17 @@ client and one loopback relay.
           "kind": "restore",
           "detail": "The kept copy is written over the authoritative snapshot file, as a backup restore or a file-system snapshot would do.",
           "checks": [
-            "C-SDK §8.5"
+            "C-SDK \u00a78.5"
           ]
         },
         {
           "run": "reopened",
           "process": "same",
           "kind": "restart",
-          "detail": "A new receiver instance and a new client open the restored archive; start succeeds and the listener receives the acknowledged message again with its payload.",
+          "detail": "The older snapshot opens ARCHIVE_ONLY. Archived plaintext reappears without MLS decryption; no receipt, ack, new outer or reply is permitted.",
           "checks": [
-            "C-SDK §7.1",
-            "C-SDK §8.5"
+            "C-SDK \u00a77.1",
+            "C-SDK \u00a78.5"
           ]
         }
       ],
@@ -503,7 +499,7 @@ client and one loopback relay.
           "id": "payloadAbsentAfterAcknowledgement",
           "holds": true,
           "checks": [
-            "C-SDK §8.5"
+            "C-SDK \u00a78.5"
           ],
           "detail": "After the acknowledgement the payload leaves the active state and every later load of the current archive."
         },
@@ -511,7 +507,7 @@ client and one loopback relay.
           "id": "archiveRollbackDetected",
           "holds": false,
           "checks": [
-            "C-SDK §8.5"
+            "C-SDK \u00a78.5"
           ],
           "detail": "The restored older copy loads like any other archive and start succeeds: the replacement is not detected, a declared limit of the reference receiver."
         },
@@ -519,15 +515,15 @@ client and one loopback relay.
           "id": "acknowledgedPayloadReappears",
           "holds": true,
           "checks": [
-            "C-SDK §7.1",
-            "C-SDK §8.5"
+            "C-SDK \u00a77.1",
+            "C-SDK \u00a78.5"
           ],
-          "detail": "The message acknowledged before the restore is delivered again with its payload after it: the declared consequence of the missing rollback protection."
+          "detail": "The acknowledged plaintext is readable from the restored older archive. This archive-only observation grants no live authority or freshness."
         }
       ],
       "expectedEvents": [
-        "MESSAGE_RECEIVED of the message in the first run, again in the run that acknowledges it, and again after the restore.",
-        "A successful start of the client that opens the restored archive."
+        "Live MESSAGE_RECEIVED before acknowledgement; archived plaintext readable after the older snapshot is reopened.",
+        "The reopened client refuses emission with E_SDK_SESSION_FAILED."
       ],
       "notEmitted": [
         "No refusal of the restored archive at load and no RECEIVE_STATE_FAILED in the run that opens it: the replacement is not detected.",
@@ -539,43 +535,21 @@ client and one loopback relay.
 ```
 <!-- styx-m3-scenario:v1:end -->
 
-## Prose: what the record fixes
+The killed process creates its own fresh authority before exercising all original write
+and candidate kill points. Subsequent opens are `ARCHIVE_ONLY`: metadata and archived
+plaintext remain accessible, pending input and owed receipts stay unprocessed. Successful
+live writes retain the storage authentication, ordering, generation and candidate/provider
+checks. Reapplication failure contains the runtime instead of activating restored bytes.
 
-**Condition.** Every claim of this record holds only for a client configured with `ports.receiveState` and a
-caller that meets the caller semantics of the session port and the receive-state port (C-SDK §8.2,
-C-SDK §8.5), which the SDK cannot verify. With `ports.receiveState`, every admitted inbound kind-4741 event
-whose `stage` has completed durably stays recoverable locally across stop, restart and crash, no committed
-event id is passed to `openCandidate` again, and every committed application result is redelivered until it
-is acknowledged (C-SDK §2, bound 2). The `durableReceive` object of the record is the C-SDK record's
-conditional durable-receive exception, copied exactly. Without `ports.receiveState` the default stands: no
-cross-restart recovery and no durable persistence, as every other record of this set declares.
+Only receipts completed while live may reach the sender. Persisted ciphertext, hashes,
+flags and authenticated snapshots authorize neither replay nor a fresh outer. Independent
+caller-owned ports outside identity propagation remain trusted caller implementations;
+the SDK cannot attest their hidden state. There is no rollback detection, secure erase,
+clone fencing, backup-key revocation or whole-runtime/RNG rollback qualification.
 
-**What is not claimed.** The flags `crossRestart` and `durablePersistence` are the only values of
-`nonClaims` that differ from the other records, and only for that condition. There is no exactly-once
-application effect (a message may reach the listener again until it is acknowledged), no ordering, no
-completeness (before `stage`, recovery still depends on the relays), and no outbound resume: the sender's
-items keep the process-lifetime bound. The harness is the reference receiver of the C-SDK §9 exception and
-nothing else; no other caller implementation is covered.
-
-**Kill points.** `killAtEveryWritePoint` stops a real recipient process at each named step of each rewrite of
-the reference receiver (the five receive-state writes of C-SDK §8.5 and the `seal` checkpoint) and inside
-`openCandidate`. The next process recovers through `load` and the recovery pass of C-DLV §7.4, the cursor is
-committed only after the barrier of C-DLV §5.4, receipts still due are published after the restart, and the
-listener's acknowledgement (C-SDK §4.2, C-SDK §7.1) ends redelivery. The oracle checks the nine invariants of
-the timeline after every kill point.
-
-**Resolution.** `uncertainCommitResolved` fixes the two answers of `resolve` against the reference receiver:
-`committed` for a commit that took effect but whose result was lost, and `aborted` for one that never reached
-the receiver, after which that commit can no longer take effect. Each answer is repeatable and leaves the
-snapshot file and the write count unchanged.
-
-**Declared limits.** `declaredLimits` records three limits of the reference receiver that its own description
-declares: an older copy of the archive is not detected (`archiveRollbackUndetected` shows an acknowledged
-payload reappearing after such a restore), there is no secure erase from the medium, and there is no rotation
-of the at-rest key. No timeline asserts the opposite of any of them.
-
-**How the record is run.** The external checker reads this record and, with `--execute`, runs its three
-timelines against the reference receiver of a repository checkout and compares every observed invariant with
-the `holds` value declared here.
+The historical external scenario checker hardcodes the former positive cross-restart
+claim and cannot validate this containment result without its own separately authorized
+update. A checker failure is retained as a gate limitation; it is not converted to PASS.
+The real G3 execution evidence is the exact candidate's Jest crash and archive suites.
 
 **Clauses.** C-SDK §2, C-SDK §4.2, C-SDK §7.1, C-SDK §8.2, C-SDK §8.5, C-SDK §9, C-DLV §5.4, C-DLV §7.4.

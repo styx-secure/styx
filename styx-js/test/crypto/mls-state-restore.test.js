@@ -89,23 +89,17 @@ function strictPhaseB2ProviderFixture(fixture) {
 beforeAll(async () => { await MlsEngine.initWasm({ wasmBytes }); });
 
 describe('mls-state-v1 fixture restore (real WASM)', () => {
-  test('restores identity, group and membership, and decrypts the reference message', async () => {
+  test('restores identity, group and membership as archive metadata; refuses traffic', async () => {
     const engine = await restoreFromFixture();
     expect(bytesToBase64(engine.identityPublicKey())).toBe(CTX.idpk);
     const session = engine.session(CTX.peer);
     expect(session).toBeTruthy();
     expect(session.memberIdentities().sort()).toEqual([CTX.name, CTX.peer].sort());
     expect(engine.peerIdentity(CTX.peer)).toBe(CTX.peer);
-    // The proof the ratchet state is right: a message encrypted AFTER the snapshot.
-    const out = session.decrypt(base64ToBytes(CTX.refCiphertext));
-    expect(out.kind).toBe('application');
-    expect(utf8Decode(out.plaintext)).toBe(CTX.refPlaintext);
-    // Exercise the opposite ratchet direction from the exact same restored
-    // provider state. The live bidirectional peer-decrypt round trip remains
-    // covered by vendor/openmls-wasm/roundtrip.mjs.
-    const response = session.encrypt(utf8Encode('legacy fixture restored response'));
-    expect(response).toBeInstanceOf(Uint8Array);
-    expect(response.length).toBeGreaterThan(0);
+    expect(() => session.decrypt(base64ToBytes(CTX.refCiphertext)))
+      .toThrow(expect.objectContaining({ code: 'RECOVERY_REQUIRED' }));
+    expect(() => session.encrypt(utf8Encode('legacy fixture restored response')))
+      .toThrow(expect.objectContaining({ code: 'RECOVERY_REQUIRED' }));
   });
 
   test('repeated restore from the same fixture works (read-only source)', async () => {
@@ -113,8 +107,8 @@ describe('mls-state-v1 fixture restore (real WASM)', () => {
     const second = await restoreFromFixture();
     for (const engine of [first, second]) {
       expect(engine.peerIdentity(CTX.peer)).toBe(CTX.peer);
-      expect(utf8Decode(engine.session(CTX.peer).decrypt(base64ToBytes(CTX.refCiphertext)).plaintext))
-        .toBe(CTX.refPlaintext);
+      expect(() => engine.session(CTX.peer).decrypt(base64ToBytes(CTX.refCiphertext)))
+        .toThrow(expect.objectContaining({ code: 'RECOVERY_REQUIRED' }));
     }
   });
 
@@ -163,7 +157,7 @@ describe('mls-state-v1 fixture restore (real WASM)', () => {
 });
 
 describe('mls-state-b1 fixture restore under the B2.1 runtime', () => {
-  test('preserves identity, group, membership, ratchet decryption and reply liveness', async () => {
+  test('preserves identity, group and membership; denies restored decryption and reply', async () => {
     const engine = await restoreFromFixture(B1_FIXTURE);
     const context = B1_FIXTURE.context;
     expect(bytesToBase64(engine.identityPublicKey())).toBe(context.idpk);
@@ -172,17 +166,15 @@ describe('mls-state-b1 fixture restore under the B2.1 runtime', () => {
     expect(context.groups[context.peer]).toBe(context.groupId);
     expect(session.memberIdentities().sort()).toEqual([context.name, context.peer].sort());
     expect(engine.peerIdentity(context.peer)).toBe(context.peer);
-    const out = session.decrypt(base64ToBytes(context.refCiphertext));
-    expect(out.kind).toBe('application');
-    expect(utf8Decode(out.plaintext)).toBe(context.refPlaintext);
-    const response = session.encrypt(utf8Encode('B1 fixture restored response'));
-    expect(response).toBeInstanceOf(Uint8Array);
-    expect(response.length).toBeGreaterThan(0);
+    expect(() => session.decrypt(base64ToBytes(context.refCiphertext)))
+      .toThrow(expect.objectContaining({ code: 'RECOVERY_REQUIRED' }));
+    expect(() => session.encrypt(utf8Encode('B1 fixture restored response')))
+      .toThrow(expect.objectContaining({ code: 'RECOVERY_REQUIRED' }));
   });
 });
 
 describe('mls-state-b2-1 fixture restore under the B2.2 runtime', () => {
-  test('preserves identity, group, membership, ratchet decryption and reply liveness', async () => {
+  test('preserves identity, group and membership; denies restored decryption and reply', async () => {
     const engine = await restoreFromFixture(B2_1_FIXTURE);
     const context = B2_1_FIXTURE.context;
     expect(bytesToBase64(engine.identityPublicKey())).toBe(context.idpk);
@@ -191,12 +183,10 @@ describe('mls-state-b2-1 fixture restore under the B2.2 runtime', () => {
     expect(context.groups[context.peer]).toBe(context.groupId);
     expect(session.memberIdentities().sort()).toEqual([context.name, context.peer].sort());
     expect(engine.peerIdentity(context.peer)).toBe(context.peer);
-    const out = session.decrypt(base64ToBytes(context.refCiphertext));
-    expect(out.kind).toBe('application');
-    expect(utf8Decode(out.plaintext)).toBe(context.refPlaintext);
-    const response = session.encrypt(utf8Encode('B2.1 fixture restored response'));
-    expect(response).toBeInstanceOf(Uint8Array);
-    expect(response.length).toBeGreaterThan(0);
+    expect(() => session.decrypt(base64ToBytes(context.refCiphertext)))
+      .toThrow(expect.objectContaining({ code: 'RECOVERY_REQUIRED' }));
+    expect(() => session.encrypt(utf8Encode('B2.1 fixture restored response')))
+      .toThrow(expect.objectContaining({ code: 'RECOVERY_REQUIRED' }));
   });
 });
 

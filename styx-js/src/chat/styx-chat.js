@@ -22,6 +22,9 @@ import { hmac } from '@noble/hashes/hmac';
 import { sha256 } from '@noble/hashes/sha256';
 import { MlsEngine, MlsBindingError } from '../crypto/mls/mls-engine.js';
 import {
+  assertEmissionAllowed, isArchiveOnly, linkContainment, RecoveryRequiredError,
+} from '../crypto/mls/archive-only.js';
+import {
   MlsStateError,
   MlsStateErrorCodes,
   detectMlsStateFormat,
@@ -213,6 +216,7 @@ export class StyxChat {
     if (deps.identity && deps.engine && deps.roster && deps.transport) {
       this._identity = { ...deps.identity };
       this._engine = deps.engine;
+      linkContainment(this, deps.engine);
       this._roster = deps.roster;
       this._transport = deps.transport;
       this._wireRoster();
@@ -273,6 +277,7 @@ export class StyxChat {
       // degrades into a fresh engine, which would silently lose the MLS session.
       // PRECONDITION on the app path: the caller holds the MLS writer Web Lock.
       this._engine = await this._loadOrCreateEngine(be, pubkey);
+      linkContainment(this, this._engine);
 
       this._roster = new ContactRoster({ backend: be });
       await this._roster.load();
@@ -389,6 +394,7 @@ export class StyxChat {
    * @returns {Promise<string>} schnorr signature, hex
    */
   async signBridgeRegistration(action, endpoint) {
+    assertEmissionAllowed(this);
     if (!this._nostrSecret) throw new Error('No identity to sign with');
     const digest = registrationDigest(action, this._identity.pubkey, endpoint);
     return bytesToHex(schnorr.sign(digest, this._nostrSecret));
@@ -413,6 +419,7 @@ export class StyxChat {
 
   // ---- pairing (QR) ----
   async createQrInvite() {
+    assertEmissionAllowed(this);
     // The nonce exists only in this QR and in our memory. Whoever joins must MAC
     // the welcome under it, proving they actually looked at this screen. The QR is
     // therefore the trust anchor, and it is single-use.
@@ -430,11 +437,14 @@ export class StyxChat {
     // Generating a KeyPackage stores its private key in the MLS provider; persist
     // it, and the nonce, so the invite still works if we reload before the peer joins.
     await this._persistMls();
+    assertEmissionAllowed(this);
     await this._backend?.set(INVITE_NONCE_KEY, bytesToBase64(nonce));
+    assertEmissionAllowed(this);
     return { qr: 'styx://invite/' + bytesToBase64(utf8Encode(JSON.stringify(payload))) };
   }
 
   async acceptQrInvite(qr) {
+    assertEmissionAllowed(this);
     const inv = JSON.parse(utf8Decode(base64ToBytes(String(qr).replace('styx://invite/', ''))));
     // A3, scanner side: accepting an invite for a pubkey we already have a session
     // with would replace an established (possibly verified) conversation. Refuse —
@@ -465,6 +475,7 @@ export class StyxChat {
     }
     this._groups[inv.pubkey] = groupId;
     await this._persistMls();
+    assertEmissionAllowed(this);
     const nonce = inv.nonce ? base64ToBytes(inv.nonce) : new Uint8Array(0);
     try {
       await this._send(inv.pubkey, {
@@ -540,24 +551,30 @@ export class StyxChat {
 
   // ---- messaging ----
   async sendText(pubkey, text) {
+    assertEmissionAllowed(this);
     const session = this._engine.session(pubkey);
     if (!session) throw new Error(`No MLS session for ${pubkey}`);
     // The recipient discards a text over this bound, so refuse it before storing.
-    if (String(text).length > MAX_MESSAGE_TEXT_LENGTH) {
+    const messageText = String(text);
+    assertEmissionAllowed(this);
+    if (messageText.length > MAX_MESSAGE_TEXT_LENGTH) {
       throw new RangeError(`StyxChat: message text exceeds ${MAX_MESSAGE_TEXT_LENGTH} characters`);
     }
     const msg = {
       id: uuidv4(), contactPubkey: pubkey, direction: 'out',
-      text: String(text), ts: Date.now(), state: 'sending',
+      text: messageText, ts: Date.now(), state: 'sending',
     };
     await this._store.append(msg);
+    assertEmissionAllowed(this);
     await this._persistMessages();
+    assertEmissionAllowed(this);
     this._emitter.emit('message', msg);
     await this._touch(pubkey, text, msg.ts, false);
 
     // The MLS plaintext is a typed payload: the sender's id + send time travel
     // (encrypted) so the recipient shows the real send time and can correlate
     // delivery/read receipts back to this exact message.
+    assertEmissionAllowed(this);
     const ct = session.encrypt(utf8Encode(JSON.stringify({
       t: 'msg', id: msg.id, text: msg.text, ts: msg.ts,
     })));
@@ -567,7 +584,8 @@ export class StyxChat {
       // The transport resolves only once the event was written to at least one
       // open relay connection; it throws when none was open.
       this._setState(msg, 'sent');
-    } catch {
+    } catch (e) {
+      if (e instanceof RecoveryRequiredError) throw e; // containment is not a transport failure
       this._setState(msg, 'failed');
     }
     return msg;
@@ -603,6 +621,7 @@ export class StyxChat {
    * @param {string} [upToMessageId]
    */
   async markRead(pubkey, upToMessageId) {
+    if (isArchiveOnly(this)) return;
     try { await this._roster.clearUnread(pubkey); } catch { /* unknown contact */ }
     if (!this._readReceipts) return;
     // Acknowledge reading: one 'read' receipt per inbound message not yet acked.
@@ -620,14 +639,20 @@ export class StyxChat {
       const end = ordered.findIndex((m) => m.id === upToMessageId);
       history = end === -1 ? [] : ordered.slice(0, end + 1);
     }
+    if (isArchiveOnly(this)) return;
     const toAck = history.filter((m) => m.direction === 'in' && !this._readSent.has(m.id));
     if (!toAck.length) return;
-    for (const m of toAck) this._readSent.add(m.id);
-    await this._persistReadSent();
+    for (const m of toAck) this._readSent.add(m.id); // in-memory reservation: concurrent calls skip these
+    let acknowledged = 0;
     for (const m of toAck) {
       // eslint-disable-next-line no-await-in-loop
       await this._sendReceipt(pubkey, m.id, 'read');
+      if (isArchiveOnly(this)) break; // counted only while still live right after the attempt
+      acknowledged += 1;
     }
+    for (const m of toAck.slice(acknowledged)) this._readSent.delete(m.id);
+    if (acknowledged === 0 || isArchiveOnly(this)) return; // no new write once contained
+    await this._persistReadSent();
   }
 
   /** Persist the acknowledged ids, oldest dropped beyond READ_SENT_MAX. No-op without a backend. @private */
@@ -644,6 +669,7 @@ export class StyxChat {
    * Best-effort: a failed intro only costs a display name.
    */
   async _sendIntro(toPubkey) {
+    if (isArchiveOnly(this)) return;
     const session = this._engine.session(toPubkey);
     if (!session) return;
     try {
@@ -655,6 +681,7 @@ export class StyxChat {
 
   /** Send an encrypted delivery/read receipt for message `ref`. Best-effort. @private */
   async _sendReceipt(toPubkey, ref, kind) {
+    if (isArchiveOnly(this)) return;
     const session = this._engine.session(toPubkey);
     if (!session) return;
     try {
@@ -665,6 +692,7 @@ export class StyxChat {
   }
 
   async setTyping(pubkey, on) {
+    assertEmissionAllowed(this);
     // Ephemeral: typing must not be stored/replayed by relays (would get stuck).
     // Best effort, as before: no open relay connection just means no indicator.
     if (!this._engine.session(pubkey)) return;
@@ -708,7 +736,12 @@ export class StyxChat {
 
   // ---- internals ----
   async _send(toPubkey, obj, opts) {
-    await this._transport.send(toPubkey, utf8Encode(JSON.stringify(obj)), opts);
+    assertEmissionAllowed(this);
+    const bytes = utf8Encode(JSON.stringify(obj));
+    assertEmissionAllowed(this);
+    const send = this._transport.send;
+    assertEmissionAllowed(this);
+    await send.call(this._transport, toPubkey, bytes, opts);
   }
 
   /**
@@ -922,9 +955,12 @@ export class StyxChat {
 
   /** Persist MLS state + group map so sessions survive a reload. No-op without a backend (DI/tests). */
   async _persistMls() {
+    assertEmissionAllowed(this);
     if (!this._backend || !this._engine?.serializeState) return;
     await this._backend.set(MLS_STATE_KEY, encodeMlsStateEnvelope(this._engine.serializeState()));
+    assertEmissionAllowed(this);
     await this._backend.set('mls:groups', this._groups);
+    assertEmissionAllowed(this);
   }
 
   /** Persist message history. No-op without a backend (DI/tests). */
@@ -934,6 +970,7 @@ export class StyxChat {
   }
 
   async _onWire(from, bytes) {
+    if (isArchiveOnly(this)) return;
     if (typeof from !== 'string' || !from.length || from.length > 256) return;
     let env;
     let byteLength;
@@ -988,16 +1025,25 @@ export class StyxChat {
         // leaving a pending invite that can no longer work, and tell the app so it
         // can ask the user for a fresh QR.
         await this._retireInvite();
+        if (isArchiveOnly(this)) return;
         this._emitter.emit('invite-rejected', { from, reason: 'identity-mismatch' });
         return;
       }
       const queued = this._takePendingApp(from);
       await this._retireInvite(); // single-use: a photographed QR cannot be replayed
+      if (isArchiveOnly(this)) return;
       if (groupId) this._groups[from] = groupId;
-      await this._persistMls();
+      try {
+        await this._persistMls();
+      } catch (e) {
+        if (e instanceof RecoveryRequiredError) return; // contained while persisting: stop silently
+        throw e;
+      }
       // A welcome buys a pending pairing, not a contact: the user decides. Our
       // alias travels back encrypted (an intro), never in the cleartext envelope.
-      if (!(await this._roster.get(from))) {
+      const known = await this._roster.get(from);
+      if (isArchiveOnly(this)) return;
+      if (!known) {
         if (!this._pending.has(from)) this._pending.set(from, { pubkey: from });
         this._emitter.emit('pairing', { pubkey: from });
       }
@@ -1024,13 +1070,20 @@ export class StyxChat {
 
   /** Decrypt + surface one app envelope. @returns {Promise<boolean>} handled (false = no session / not yet decryptable). */
   async _processApp(from, env) {
+    if (isArchiveOnly(this)) return false;
     const ciphertext = appCiphertext(env);
     if (ciphertext === null) return false;
     const session = this._engine.session(from);
     if (!session) return false;
     let res;
     try { res = session.decrypt(base64ToBytes(ciphertext)); } catch { return false; }
-    await this._persistMls(); // ratchet advanced on decrypt
+    try {
+      await this._persistMls(); // ratchet advanced on decrypt
+    } catch (e) {
+      if (e instanceof RecoveryRequiredError) return false; // contained while persisting: stop silently
+      throw e;
+    }
+    if (isArchiveOnly(this)) return false; // before any use of the plaintext
     if (res.kind !== 'application') return true;
 
     // Decode the typed payload; tolerate a bare-string legacy plaintext. The
@@ -1062,7 +1115,9 @@ export class StyxChat {
       // the default the user may accept at confirmPairing, as before.
       const alias = sanitizeAlias(inbound.alias);
       if (alias) {
-        if (await this._roster.get(from)) await this._roster.setPeerAlias(from, alias);
+        const known = await this._roster.get(from);
+        if (isArchiveOnly(this)) return false;
+        if (known) await this._roster.setPeerAlias(from, alias);
         else this._pending.set(from, { pubkey: from, alias, peerAlias: alias });
       }
       return true;
@@ -1082,8 +1137,11 @@ export class StyxChat {
       text: inbound.text, ts: inbound.ts, state: 'delivered',
     };
     await this._store.append(msg);
+    if (isArchiveOnly(this)) return false;
     await this._persistMessages();
+    if (isArchiveOnly(this)) return false;
     await this._touch(from, msg.text, msg.ts, true);
+    if (isArchiveOnly(this)) return false;
     this._emitter.emit('message', msg);
     // Auto-acknowledge delivery (encrypted through MLS, opaque on the wire).
     await this._sendReceipt(from, inbound.id, 'delivered');
