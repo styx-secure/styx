@@ -1,3 +1,4 @@
+import { isArchiveOnly } from '../../crypto/mls/archive-only.js';
 /**
  * I-ACK -- inbound delivery receipts, acknowledgements and duplicate handling
  * of the M3 early-lane delivery layer (C-DLV sections 6.1, 6.3, 7 and 8),
@@ -548,6 +549,7 @@ export function createReceipts(options) {
       publicKey: source.publicKey,
       // S1: the option is present when the property exists, own or inherited,
       // whatever its value, `undefined` included.
+      containment: source.containment,
       publicKeyPresent: 'publicKey' in Object(source),
       // M3-RECEIVE: the durable receive state of receive-state.js, present
       // only when the caller configured `ports.receiveState`.
@@ -556,6 +558,8 @@ export function createReceipts(options) {
   } catch {
     read = null;
   }
+
+  const contained = () => isArchiveOnly(read?.session) || isArchiveOnly(read?.receiveState) || isArchiveOnly(read?.containment);
 
   /** C-DLV section 3: the port-call timeout of this module. */
   const portCallTimeoutMs = (() => {
@@ -625,8 +629,8 @@ export function createReceipts(options) {
   let drainPromise = null;
 
   function finishReceipt(job) {
-    owed.delete(job);
-    if (stopped && !activeMessage && owed.size === 0 && drainResolve !== null) {
+    if (!contained()) owed.delete(job);
+    if (stopped && !activeMessage && (owed.size === 0 || contained()) && drainResolve !== null) {
       if (drainTimer !== null) clearTimeout(drainTimer);
       drainTimer = null;
       drainResolve();
@@ -936,6 +940,7 @@ export function createReceipts(options) {
    * @returns {Promise<object|null>}
    */
   function prepareReceipt(message, own, reading) {
+    if (contained()) return { ok: false };
     if (!reading.ok) return { ok: false };
     /* C-DLV section 4.5 ahead of the number, finite, negative and safe-integer
      * checks: a clock return that carries a closed slot outside its closed set
@@ -978,6 +983,7 @@ export function createReceipts(options) {
 
   /** The sole post-stop port-call exception: signing a fixed owed job. */
   async function signReceipt(job) {
+    if (contained()) return { ok: false };
     const stoppedBeforeScreening = stopped;
     const prepared = prepareReceipt(job.message, publicKey, job.reading);
     if (!stoppedBeforeScreening && stopped) return { ok: false };
@@ -988,11 +994,11 @@ export function createReceipts(options) {
     try {
       signed = await callPort(read === null ? null : read.identity, 'sign',
         [{ digest: hexToBytes(prepared.receipt.id) }], portCallTimeoutMs,
-        () => drainExpired || !owed.has(job));
+        () => contained() || drainExpired || !owed.has(job));
     } finally {
       end();
     }
-    if (!signed.ok) return { ok: false };
+    if (contained() || !signed.ok) return { ok: false };
     if (closedSlotViolation(signed.value) !== null) return { ok: false, unknown: true };
     if (!(signed.value instanceof Uint8Array) || signed.value.length !== 64) return { ok: false };
     return { ok: true, receipt: Object.freeze({
@@ -1008,6 +1014,7 @@ export function createReceipts(options) {
    * @param {object} receipt
    */
   function publishReceipt(receipt) {
+    if (contained()) return;
     let seam;
     try {
       seam = read === null ? undefined : read.publishReceipt;
@@ -1019,6 +1026,7 @@ export function createReceipts(options) {
      * bounded by the port-call timeout, from before the seam is invoked. */
     const end = begin();
     try {
+      if (contained()) { end(); return; }
       const returned = seam(receipt);
       if (isThenable(returned)) {
         consume(returned);
@@ -1061,6 +1069,7 @@ export function createReceipts(options) {
    * @returns {Promise<string|null>} the message's sender, or null
    */
   async function openMessage(event, deliver) {
+    if (contained()) return null;
     const ciphertext = decodeContent(event.content);
     if (ciphertext === null) {
       discard(DISCARD_INVALID);
@@ -1076,6 +1085,7 @@ export function createReceipts(options) {
     const opened = await trackedCall(read === null ? null : read.session, 'open',
       [{ sender: event.pubkey, ciphertext }]);
     if (stopped && (!reservedDelivery || drainExpired)) return null;
+    if (contained()) return null;
     if (!opened.ok) {
       if (!stopped) discard(DISCARD_SESSION_FAILED);
       return null;
@@ -1449,7 +1459,7 @@ export function createReceipts(options) {
     if (stopped) return failure(CODE_CLIENT_STOPPED);
     stopped = true;
     drainPromise = new Promise((resolve) => { drainResolve = resolve; });
-    if (owed.size === 0 && !activeMessage) {
+    if ((owed.size === 0 || contained()) && !activeMessage) {
       drainResolve();
     } else {
       drainTimer = setTimeout(() => {

@@ -85,6 +85,18 @@ function relative(path) {
 // The C-SDK section 9 table.
 // ---------------------------------------------------------------------------------------------------------------
 
+const ARCHIVE_ONLY = ROOT + 'src/crypto/mls/archive-only.js';
+const ARCHIVE_ROWS = new Map([
+  ['src/sdk/client.js', new Set(['isArchiveOnly', 'linkContainment'])],
+  ['src/sdk/invite.js', new Set(['isArchiveOnly'])],
+  ['src/sdk/delivery/outbox.js', new Set(['isArchiveOnly'])],
+  ['src/sdk/delivery/receipts.js', new Set(['isArchiveOnly'])],
+  ['src/sdk/delivery/receive-state.js', new Set(['isArchiveOnly'])],
+  ['test/sdk/g3-archive-only.test.js', new Set([
+    'markArchiveOnly', 'isArchiveOnly', 'linkContainment', 'assertEmissionAllowed', 'RecoveryRequiredError',
+  ])],
+]);
+
 const UTILS_NAMES = new Set([
   'EventEmitter', 'uuidv4', 'bytesToHex', 'hexToBytes', 'utf8Encode', 'utf8Decode', 'randomBytes',
   'constantTimeEqual', 'concatBytes', 'bytesToBase64', 'base64ToBytes', 'secureZero',
@@ -700,6 +712,10 @@ function rowFailures(file, record, inventory) {
     if (target.startsWith(SRC)) {
       return target.endsWith('.js') && inventory.has(target) ? [] : whole('no such lane module (.js file) under src/sdk');
     }
+    if (target === ARCHIVE_ONLY) {
+      const allowed = ARCHIVE_ROWS.get(relative(file));
+      return allowed ? limit(allowed) : whole('archive-only policy not allowed for this file');
+    }
     if (target === UTILS) return limit(UTILS_NAMES);
     if (target === TRANSPORT_INTERFACE) return limit(TRANSPORT_INTERFACE_NAMES);
     if (target === NOSTR_TRANSPORT) return limit(NOSTR_TRANSPORT_NAMES);
@@ -1260,5 +1276,27 @@ describe('import guard (C-SDK section 9)', () => {
         reason: 'Node built-in outside the seven allowed in test/sdk',
       },
     ]);
+  });
+});
+
+// G3 adds no directory-wide exception and no new syntax exemptions.
+describe('G3 exact archive-only import rows', () => {
+  test.each([...ARCHIVE_ROWS.entries()])('%s accepts only its exact named policy imports', (file, names) => {
+    const path = ROOT + file;
+    const specifier = file.startsWith('test/') ? '../../src/crypto/mls/archive-only.js'
+      : file.includes('/delivery/') ? '../../crypto/mls/archive-only.js' : '../crypto/mls/archive-only.js';
+    expect(report(synthetic(path, `import { ${[...names].join(', ')} } from '${specifier}';`))).toEqual([]);
+    for (const symbol of ['default', '*', 'create', 'Provider', 'resume', ...['markArchiveOnly', 'linkContainment'].filter((n) => !names.has(n))]) {
+      const clause = symbol === '*' ? '* as policy' : symbol === 'default' ? 'policy' : `{ ${symbol} }`;
+      expect(synthetic(path, `import ${clause} from '${specifier}';`).length).toBeGreaterThan(0);
+    }
+    expect(synthetic(path, `import('${specifier}');`).length).toBeGreaterThan(0);
+  });
+  test('other files, raw WASM and filesystem remain forbidden in the G3 SDK test', () => {
+    expect(synthetic(S('other.js'), "import { isArchiveOnly } from '../crypto/mls/archive-only.js';").length).toBeGreaterThan(0);
+    expect(synthetic(T('other.test.js'), "import { isArchiveOnly } from '../../src/crypto/mls/archive-only.js';").length).toBeGreaterThan(0);
+    for (const source of ["import { readFileSync } from 'node:fs';", "import { Provider } from '../../vendor/openmls-wasm/openmls_wasm.js';"]) {
+      expect(synthetic(T('g3-archive-only.test.js'), source).length).toBeGreaterThan(0);
+    }
   });
 });

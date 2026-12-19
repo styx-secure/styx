@@ -1,3 +1,4 @@
+import { isArchiveOnly } from '../crypto/mls/archive-only.js';
 /** Experimental invitation orchestration; all session and wrap semantics belong to caller ports. */
 import { createRelaySet } from './delivery/relay-pool.js';
 import { retryDelayMs } from './delivery/retry.js';
@@ -56,12 +57,16 @@ export function createInvitations(options) {
   let releaseDisposal;
   const disposalAllowed = new Promise((resolve) => { releaseDisposal = resolve; });
   const error = (code) => { throw { invitationCode: code }; };
-  const running = () => { if (stopped) error('E_SDK_CLIENT_STOPPED'); };
+  const running = () => {
+    if (stopped) error('E_SDK_CLIENT_STOPPED');
+    if (isArchiveOnly(session) || isArchiveOnly(options.containment)) error('E_SDK_SESSION_FAILED');
+  };
   function now() {
     running();
     let value;
     try { value = clock.now(); } catch { error('E_SDK_INTERNAL'); }
     Promise.resolve(value).catch(() => {});
+    running();
     const checked = scan(value);
     if (checked.unknown) error('E_SDK_UNKNOWN_CODE');
     if (checked.malformed) error('E_SDK_INTERNAL');
@@ -221,6 +226,7 @@ export function createInvitations(options) {
     return acceptedRelays;
   }
   async function sign(event) {
+    running();
     const id = digest(event);
     const signature = await boundary(identity, 'sign', [ { digest: hexToBytes(id) } ], 'E_SDK_IDENTITY_FAILED');
     if (!(signature instanceof Uint8Array) || signature.length !== 64) error('E_SDK_IDENTITY_FAILED');
@@ -236,7 +242,7 @@ export function createInvitations(options) {
     operations.add(op);
     op.done = (async () => {
       let result;
-      try { result = await body(op); healthy(op); }
+      try { running(); result = await body(op); healthy(op); }
       catch (e) { result = fail(e?.invitationCode || 'E_SDK_INTERNAL'); }
       finally {
         if (stopped) await disposalAllowed;

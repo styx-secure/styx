@@ -25,6 +25,32 @@ The outer bounds of #400 §2(b), restated in interface §2, bind every rule belo
 5. No normative wire format. The structures of §6 are SDK-internal, experimental and versioned with `SDK_WIRE_VERSION`, independently of the interface version string. They are not a Styx protocol semantic and not a Nostr standard.
 6. Relay URLs reach the delivery layer only from `config.relays`. No module contains a relay URL literal, a default relay list or a fallback relay. Hosts are loopback IP literals or caller-allowlisted `wss:` hosts under interface §4.1, with no host literal or default list in lane code; lane tests, preview and examples remain loopback-only.
 
+### 2.1 G3 qualification for managed persisted MLS state (Issue #599)
+
+The managed archive policy of C-SDK §2.1 takes precedence over resume/recovery
+language below for the shipped reference receiver. On every persistent open or repeated
+load, both managed ports are contained before persisted bytes are used. Archived plaintext
+and metadata remain readable; no pending MLS input, new encrypted snapshot, invitation,
+KeyPackage, outer event, receipt or `receiptDone` is produced. Public emission methods
+collapse this refusal into `E_SDK_SESSION_FAILED`; receipt paths remain silent without
+consuming the obligation, including shutdown. Every emission path checks the identity latch
+before effects and rechecks after awaited/untrusted calls. A new signer/client does not
+clear containment; managed wrappers propagate it by `linkContainment`.
+
+Fresh runtime durable operations retain their storage/order/candidate guarantees until
+restart. Candidate validation uses only a confined copy of the current live authority;
+after durable commit it is reapplied on the original engine. A difference or failure
+contains the adapter rather than installing a restored live candidate. Reading archive
+plaintext is independent from processing new MLS traffic.
+
+Persisted records provide no verified complete-output replay authority. Ciphertext-only
+records, digests, flags, authenticated snapshots and owed receipts cannot authorize replay
+or reconstruction. The positive retry case is limited to the complete event already
+constructed in a live in-memory attempt, with identical bytes and existing attempt/expiry
+checks: no new MLS encryption, nonce, timestamp, signature or receipt. Caller-owned ports
+outside managed identity propagation remain trusted caller code; no self-reported flag or
+callback qualifies them. No stored format, public enumeration, version or schema changes.
+
 ## 3. Parameters, bounds and defaults
 
 Every value below is a positive safe integer. A configured value outside its bounds REJECTs at `createStyxClient` with `E_SDK_INVALID_CONFIG` (interface §4.1). An absent `delivery` field takes its default.
@@ -391,7 +417,7 @@ The JSON below is normative and closed. Prose clarifies but does not widen it. D
   "sdkWireVersion": "styx-m3-sdk/0.3.0-experimental",
   "sdkInterfaceDoc": {
     "path": "docs/architecture/m3/sdk-interface.md",
-    "sha256": "b432b8ab67a9aef965f6fcc3270ebd3785b4e122028aec4b57524435a08f3dbf"
+    "sha256": "1a92d4988256dccff5158ca5d36783a2c801afc0b23c04a39b31acd582766a88"
   },
   "publicSurfaceChanged": true,
   "surfaceAmendment": "M3-RECEIVE-1: interface 0.4.0 (eventId, acknowledgeMessage, config.receive, ports.receiveState, five codes, three event kinds); wire unchanged",

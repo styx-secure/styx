@@ -224,16 +224,17 @@ describe('loadSession re-binds a stored group before registering it', () => {
     expect(a.session('solo')).toBeUndefined();
   });
 
-  test('control: a restored session reloads, stays bound and keeps working', async () => {
+  test('control: a restored session reloads checked metadata and refuses traffic', async () => {
     const { a, b, groupId } = await paired();
     const restored = await MlsEngine.restore({
       name: B, stateBytes: b.serializeState(), identityPubKey: b.identityPublicKey(),
     });
     expect(restored.loadSession('a', groupId, { expectedPeer: A })).toBeTruthy();
     expect(restored.peerIdentity('a')).toBe(A);
-    expect(dec(restored.session('a').decrypt(a.session('b').encrypt(enc('after reload'))).plaintext))
-      .toBe('after reload');
-    expect(dec(a.session('b').decrypt(restored.session('a').encrypt(enc('reply'))).plaintext)).toBe('reply');
+    expect(() => restored.session('a').decrypt(a.session('b').encrypt(enc('after reload'))))
+      .toThrow(expect.objectContaining({ code: 'RECOVERY_REQUIRED' }));
+    expect(() => restored.session('a').encrypt(enc('reply')))
+      .toThrow(expect.objectContaining({ code: 'RECOVERY_REQUIRED' }));
     expect(restored.loadSession('missing', 'styx:not-stored')).toBeNull();
   });
 });

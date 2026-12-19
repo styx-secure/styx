@@ -53,10 +53,8 @@ async function adapter(id) {
     },
     joinSession: async ({ peer, welcome, ratchetTree }) => {
       if (bindings.has(peer)) throw Error('existing');
-      // A clone checks membership; the live caller state changes only after validation.
-      const clone = await MlsEngine.restore({ name: id.pk, stateBytes: engine.serializeState(), identityPubKey: engine.identityPublicKey() });
-      clone.joinSession(peer, welcome, ratchetTree);
-      if (clone.peerIdentity(peer) !== peer) throw Error('wrong Welcome credential');
+      // Confined validation checks this live authority without exposing a clone.
+      engine.validateWelcome(peer, welcome, ratchetTree, { expectedPeer: peer });
       engine.joinSession(peer, welcome, ratchetTree); bindings.add(peer); return true;
     },
     seal: ({ recipient, plaintext }) => ({ ciphertext: engine.session(recipient).encrypt(plaintext) }),
@@ -147,4 +145,12 @@ describe('M3-INVITE real MlsEngine, isolated loopback', () => {
     const fresh = await flow(freshA, freshB);
     expect(fresh.sent.ok).toBe(true); expect(fresh.accepted.ok).toBe(true);
   });
+});
+
+test('generic restore cannot replace confined live invitation validation', async () => {
+  const live = await MlsEngine.create({ name: 'g3-invite-archive' });
+  const restored = await MlsEngine.restore({ name: live.name, stateBytes: live.serializeState(), identityPubKey: live.identityPublicKey() });
+  expect(() => restored.keyPackageBytes()).toThrow(expect.objectContaining({ code: 'RECOVERY_REQUIRED' }));
+  expect(() => restored.validateWelcome('peer', new Uint8Array(), new Uint8Array()))
+    .toThrow(expect.objectContaining({ code: 'RECOVERY_REQUIRED' }));
 });

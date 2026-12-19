@@ -1,18 +1,12 @@
 // test/chat/styx-chat-assembly.test.js — the real assembly path: new StyxChat()
 // + init({password}) wiring Ed25519 identity, MLS engine, roster and a real
 // BroadcastChannel transport. No injected engine/transport.
-import { describe, test, expect, beforeAll, afterEach } from '@jest/globals';
+import { describe, test, expect, beforeAll, afterEach, jest } from '@jest/globals';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { StyxChat } from '../../src/chat/styx-chat.js';
 import { MlsEngine } from '../../src/crypto/mls/mls-engine.js';
-
-// Bounded wait whose timer is always cleared (no timer outlives the test).
-const withTimeout = (promise, ms, makeError) => {
-  let timer;
-  const expiry = new Promise((_, rej) => { timer = setTimeout(() => rej(makeError()), ms); });
-  return Promise.race([promise, expiry]).finally(() => clearTimeout(timer));
-};
+import { isArchiveOnly } from '../../src/crypto/mls/archive-only.js';
 
 const wasmBytes = readFileSync(
   fileURLToPath(new URL('../../vendor/openmls-wasm/openmls_wasm_bg.wasm', import.meta.url)),
@@ -107,7 +101,7 @@ describe('StyxChat assembly (real identity + MLS + BroadcastChannel)', () => {
     expect(msg.contactPubkey).toBe(alice.me.pubkey);
   });
 
-  test('an invite still works if the inviter reloads before the peer joins', async () => {
+  test('an inviter reopened before Join remains archive-only despite its persisted KeyPackage', async () => {
     const ch = 'invite-reload';
     const aBackend = memBackend();
     let a = await realPeer({ backend: aBackend, channelName: ch, alias: 'A' });
@@ -120,18 +114,25 @@ describe('StyxChat assembly (real identity + MLS + BroadcastChannel)', () => {
     await a.init({ password: 'pw', backend: aBackend, channelName: ch, allowInsecureTransport: true });
     live.push(a);
 
-    // B accepts A's invite → sends the Welcome to A, who must be able to join.
+    // A real fresh peer still creates and sends the Welcome, but reopening A
+    // must not resurrect its retained KeyPackage as authority to Join.
+    const sent = jest.spyOn(a._transport, 'send');
+    const state = a._engine.serializeState();
     const b = await realPeer({ backend: memBackend(), channelName: ch, alias: 'B' });
     await b.acceptQrInvite(qr);
     await b.confirmPairing({ contactPubkey: aPubkey, alias: 'A' });
     await flush();
-    await a.confirmPairing({ contactPubkey: b.me.pubkey, alias: 'B' }); // A4: explicit
-
-    expect((await a.listContacts()).map((c) => c.pubkey)).toContain(b.me.pubkey);
-    const gotAtA = new Promise((res) => a.onMessage((m) => res(m)));
-    await b.sendText(aPubkey, 'ciao dopo reload invito');
-    const msg = await withTimeout(gotAtA, 6000, () => new Error('timeout'));
-    expect(msg.text).toBe('ciao dopo reload invito');
+    expect(isArchiveOnly(a)).toBe(true);
+    expect(a._engine.session(b.me.pubkey)).toBeFalsy();
+    expect((await a.listContacts()).map((c) => c.pubkey)).not.toContain(b.me.pubkey);
+    const rng = jest.spyOn(globalThis.crypto, 'getRandomValues');
+    try {
+      await expect(a.createQrInvite()).rejects.toThrow(expect.objectContaining({ code: 'RECOVERY_REQUIRED' }));
+      await expect(a.sendText(b.me.pubkey, 'no resumed emission')).rejects.toThrow(expect.objectContaining({ code: 'RECOVERY_REQUIRED' }));
+      expect(rng).not.toHaveBeenCalled();
+    } finally { rng.mockRestore(); }
+    expect(a._engine.serializeState()).toEqual(state);
+    expect(sent).not.toHaveBeenCalled();
   });
 
   test('a used invite cannot be replayed by a second peer after a reload', async () => {
@@ -162,7 +163,7 @@ describe('StyxChat assembly (real identity + MLS + BroadcastChannel)', () => {
     expect(a._engine.session(mallory.me.pubkey)).toBeFalsy();
   });
 
-  test('a peer survives a reload and still receives on the restored MLS session', async () => {
+  test('a reopened peer retains its archive but cannot process new MLS or emit', async () => {
     const ch = 'reload';
     const bobBackend = memBackend();
     const alice = await realPeer({ backend: memBackend(), channelName: ch, alias: 'Alice' });
@@ -188,10 +189,19 @@ describe('StyxChat assembly (real identity + MLS + BroadcastChannel)', () => {
     expect((await bob.listContacts()).map((c) => c.pubkey)).toContain(alice.me.pubkey);
     expect((await bob.listMessages(alice.me.pubkey)).map((m) => m.text)).toContain('prima del reload');
 
-    // A new message from Alice is decrypted by the RESTORED session.
-    const gotAfterReload = new Promise((res) => bob.onMessage((m) => res(m)));
+    // Fresh Alice can still send; restored Bob must neither decrypt nor receipt.
+    const sent = jest.spyOn(bob._transport, 'send');
+    const state = bob._engine.serializeState();
+    const archived = await bob.listMessages(alice.me.pubkey);
+    const gotAfterReload = jest.fn();
+    bob.onMessage(gotAfterReload);
     await alice.sendText(bobPubkey, 'dopo il reload');
-    const msg = await withTimeout(gotAfterReload, 6000, () => new Error('timeout after reload'));
-    expect(msg.text).toBe('dopo il reload');
+    await flush();
+    expect(isArchiveOnly(bob)).toBe(true);
+    await expect(bob.sendText(alice.me.pubkey, 'no resumed emission')).rejects.toThrow(expect.objectContaining({ code: 'RECOVERY_REQUIRED' }));
+    expect(await bob.listMessages(alice.me.pubkey)).toEqual(archived);
+    expect(bob._engine.serializeState()).toEqual(state);
+    expect(gotAfterReload).not.toHaveBeenCalled();
+    expect(sent).not.toHaveBeenCalled();
   });
 });

@@ -1,3 +1,4 @@
+import { isArchiveOnly } from '../../crypto/mls/archive-only.js';
 /**
  * I-QUEUE -- in-memory outbound queue of the M3 early-lane delivery layer
  * (C-DLV section 4), behind the storage port of C-SDK section 8.1, with the
@@ -481,13 +482,14 @@ function settleWithin(value, timeoutMs) {
  * @param {number} timeoutMs
  * @returns {Promise<{ ok: true, value: unknown } | { ok: false, reason: string }>}
  */
-async function callPort(port, name, args, timeoutMs) {
+async function callPort(port, name, args, timeoutMs, denied) {
   let method;
   try {
     method = port === null || port === undefined ? undefined : port[name];
   } catch {
     return { ok: false, reason: 'read' };
   }
+  if (denied?.()) return { ok: false, reason: 'contained' };
   if (typeof method !== 'function') return { ok: false, reason: 'type' };
   let returned;
   try {
@@ -567,6 +569,7 @@ export function createOutbox(options) {
   try {
     const source = options === null || options === undefined ? {} : options;
     read = {
+      containment: source.containment,
       delivery: source.delivery,
       relayCount: source.relayCount,
       storage: source.storage,
@@ -603,6 +606,8 @@ export function createOutbox(options) {
     }
   })();
 
+  const contained = () => isArchiveOnly(read?.session) || isArchiveOnly(read?.containment);
+  const containedFailure = () => ({ ok: false, code: SdkResultCode.E_SDK_SESSION_FAILED });
   const items = new Map();
   const lostItems = new Set();
   const assignedEventIds = new Set();
@@ -630,13 +635,73 @@ export function createOutbox(options) {
    * @param {string} name
    * @param {unknown[]} args
    * @param {number} timeoutMs
+   * @param {() => boolean} [denied] refusal checked after the member is read
+   *   and before it is called; `seal` and `sign` always carry containment
    * @returns {Promise<object>}
    */
-  function boundedCall(port, name, args, timeoutMs) {
-    const promise = callPort(port, name, args, timeoutMs);
+  function boundedCall(port, name, args, timeoutMs, denied) {
+    const promise = callPort(port, name, args, timeoutMs, denied ?? (['seal', 'sign'].includes(name) ? contained : undefined));
     const tracked = promise.finally(() => inFlightCalls.delete(tracked));
     inFlightCalls.add(tracked);
     return tracked;
+  }
+
+  /**
+   * One synchronous port call of the attempt cycle that starts nothing once the
+   * client is contained: containment is checked before the member is read and
+   * again after the read, before the call. A refusal is reported like a failed
+   * call; the caller checks containment before it treats it as a fault.
+   *
+   * @param {unknown} port
+   * @param {string} name
+   * @param {unknown[]} [args]
+   * @returns {{ ok: true, value: unknown } | { ok: false }}
+   */
+  function callLivePort(port, name, args = []) {
+    if (contained()) return { ok: false };
+    let method;
+    try {
+      method = port === null || port === undefined ? undefined : port[name];
+    } catch {
+      return { ok: false };
+    }
+    if (contained()) return { ok: false };
+    if (typeof method !== 'function') return { ok: false };
+    let value;
+    try {
+      value = method.apply(port, args);
+    } catch {
+      return { ok: false };
+    }
+    let thenable;
+    try {
+      thenable = isThenable(value);
+    } catch {
+      return { ok: false };
+    }
+    return thenable ? { ok: false } : { ok: true, value };
+  }
+
+  /**
+   * The port shape `planRetry` expects, over `callLivePort`: the port is read
+   * only when `planRetry` calls the member, and `onTouch` runs first so the
+   * caller knows that a port was reached.
+   *
+   * @param {unknown} port
+   * @param {string} name
+   * @param {() => void} onTouch
+   * @returns {object}
+   */
+  function livePortView(port, name, onTouch) {
+    return {
+      [name]: () => {
+        onTouch();
+        const called = callLivePort(port, name);
+        // planRetry maps a throw of a port to E_SDK_INTERNAL.
+        if (!called.ok) throw new Error('port unavailable');
+        return called.value;
+      },
+    };
   }
 
   /* --- guarded reads of the configuration ------------------------------ */
@@ -945,9 +1010,9 @@ export function createOutbox(options) {
       if (item.state !== STATE_QUEUED) return;
       startAttempt(item);
     };
-    const armed = clockSetTimer(() => runTimer(record, true), delayMs);
+    const armed = callLivePort(read.clock, 'setTimer', [() => runTimer(record, true), delayMs]);
     if (!armed.ok) return false;
-    record.clockHandle = armed.handle;
+    record.clockHandle = armed.value;
     item.timers.retry = record;
     return true;
   }
@@ -969,12 +1034,26 @@ export function createOutbox(options) {
       backgroundStorageFailure(item, record.state);
       return;
     }
+    // The mirror write of a non-terminal record carries the ciphertext and the
+    // signed event, so it does not start once the client is contained, neither
+    // here nor between the read of `update` and its call, and such a refusal is
+    // not a storage failure. A terminal record is still written (C-DLV section
+    // 4.6).
+    const terminalRecord = TERMINAL_STATES.has(record.state);
     const write = async () => {
       // C-DLV section 4.6: after `shutdown()` no ordinary write that had not
       // been issued yet starts; only the `LOST_ON_SHUTDOWN` records of step (4)
       // are written then, and a write already in progress is still awaited.
       if (stopped) return;
-      const result = await boundedCall(read.storage, 'update', [item.deliveryId, record], portCall.value);
+      if (!terminalRecord && contained()) return;
+      const result = await boundedCall(
+        read.storage,
+        'update',
+        [item.deliveryId, record],
+        portCall.value,
+        terminalRecord ? undefined : contained,
+      );
+      if (!result.ok && result.reason === 'contained') return;
       if (result.ok) {
         const violation = closedSlotViolation(result.value);
         if (violation !== null) {
@@ -1134,7 +1213,9 @@ export function createOutbox(options) {
     publicKeyCall = (async () => {
       const portCall = readPortCallTimeout();
       if (!portCall.ok) return { ok: false, code: SdkResultCode.E_SDK_INTERNAL };
-      const result = await boundedCall(read.identity, 'getPublicKey', [], portCall.value);
+      // Containment that lands while `getPublicKey` is being read refuses the
+      // call; the caller rechecks containment before it reads this result.
+      const result = await boundedCall(read.identity, 'getPublicKey', [], portCall.value, contained);
       if (!result.ok) return { ok: false, code: SdkResultCode.E_SDK_IDENTITY_FAILED };
       const violation = closedSlotViolation(result.value);
       if (violation !== null) return { ok: false, code: SdkResultCode.E_SDK_UNKNOWN_CODE };
@@ -1175,10 +1256,12 @@ export function createOutbox(options) {
    * @returns {Promise<{ ok: true, value: object } | { ok: false, code: string }>}
    */
   async function buildMessageEvent(item) {
+    if (contained()) return containedFailure();
     const portCall = readPortCallTimeout();
     if (!portCall.ok) return { ok: false, code: SdkResultCode.E_SDK_INTERNAL };
     if (item.ciphertext === null) return { ok: false, code: SdkResultCode.E_SDK_INTERNAL };
     const key = await identityPublicKey();
+    if (contained()) return containedFailure();
     if (!key.ok) return { ok: false, code: key.code };
     // C-DLV section 4.6: a terminal item never calls a port again and an orderly
     // shutdown calls no further port, so this attempt re-checks both once the
@@ -1187,9 +1270,12 @@ export function createOutbox(options) {
     if (stopped) return { ok: false, code: SdkResultCode.E_SDK_CLIENT_STOPPED };
     if (item.state !== STATE_IN_FLIGHT) return { ok: false, code: SdkResultCode.E_SDK_INTERNAL };
 
-    const reading = callSyncPort(read.clock, 'now');
+    // The `created_at` reading starts nothing once the client is contained; the
+    // caller discards this result under containment.
+    const reading = callLivePort(read.clock, 'now');
     if (!reading.ok) return { ok: false, code: SdkResultCode.E_SDK_INTERNAL };
     if (!isValidClockValue(reading.value)) return { ok: false, code: SdkResultCode.E_SDK_INTERNAL };
+    if (contained()) return containedFailure();
     const createdAtSeconds = Math.floor(reading.value / 1000);
     // C-DLV section 6.1: a negative `created_at`, or one that is not a safe
     // integer, means the structure cannot be built and the item moves to
@@ -1249,7 +1335,9 @@ export function createOutbox(options) {
     } catch {
       return { ok: false, code: SdkResultCode.E_SDK_INTERNAL };
     }
+    if (contained()) return containedFailure();
     const signed = await boundedCall(read.identity, 'sign', [{ digest }], portCall.value);
+    if (contained()) return containedFailure();
     if (!signed.ok) return { ok: false, code: SdkResultCode.E_SDK_IDENTITY_FAILED };
     const violation = closedSlotViolation(signed.value);
     if (violation !== null) return { ok: false, code: SdkResultCode.E_SDK_UNKNOWN_CODE };
@@ -1298,6 +1386,7 @@ export function createOutbox(options) {
    */
   async function admit(argument) {
     if (stopped) return failure(SdkResultCode.E_SDK_CLIENT_STOPPED);
+    if (contained()) return containedFailure();
 
     // Step 1: argument validation.
     let recipient = null;
@@ -1313,6 +1402,7 @@ export function createOutbox(options) {
     } catch {
       return failure(SdkResultCode.E_SDK_INVALID_ARGUMENT);
     }
+    if (contained()) return containedFailure();
     if (!isLowerHexOfLength(recipient, 64)) return failure(SdkResultCode.E_SDK_INVALID_ARGUMENT);
     if (!(plaintext instanceof Uint8Array) || plaintext.length === 0) {
       return failure(SdkResultCode.E_SDK_INVALID_ARGUMENT);
@@ -1411,6 +1501,11 @@ export function createOutbox(options) {
       // handles are cleared in shutdown step (4), and nothing is sealed.
       if (stopped) return admitLostOnShutdown(item);
 
+      if (contained()) {
+        clearItemTimers(item);
+        return await undoAdmission(item, SdkResultCode.E_SDK_SESSION_FAILED, portCall.value, undefined);
+      }
+
       // Step 6: session.seal, bounded by the port-call timeout.
       const sealed = await boundedCall(read.session, 'seal', [{ recipient, plaintext }], portCall.value);
       if (stopped) {
@@ -1419,7 +1514,7 @@ export function createOutbox(options) {
         // are discarded.
         return admitLostOnShutdown(item);
       }
-      let sealCode = null;
+      let sealCode = contained() ? SdkResultCode.E_SDK_SESSION_FAILED : null;
       let ciphertext = null;
       if (!sealed.ok) {
         sealCode = SdkResultCode.E_SDK_SESSION_FAILED;
@@ -1581,6 +1676,9 @@ export function createOutbox(options) {
    */
   async function startAttempt(item) {
     try {
+      // Containment starts no attempt and is not a fault: the item keeps its
+      // state and code until its deadline (C-DLV section 4.4).
+      if (contained()) return;
       if (stopped) return;
       if (item.state !== STATE_QUEUED) return;
       // C-DLV section 4.6: from the `cancel` call on no new attempt of the item
@@ -1603,8 +1701,10 @@ export function createOutbox(options) {
 
       // C-DLV section 4.4: the attempt start reads the clock immediately
       // before the attempt, so that a signature completed after the deadline
-      // is never published.
-      let reading = callSyncPort(read.clock, 'now');
+      // is never published. Containment found at this reading is checked before
+      // the reading is interpreted.
+      let reading = callLivePort(read.clock, 'now');
+      if (contained()) return;
       if (!reading.ok || !isValidClockValue(reading.value)) {
         applyTerminalFromFault(item, SdkResultCode.E_SDK_INTERNAL);
         return;
@@ -1627,7 +1727,10 @@ export function createOutbox(options) {
         // does nothing further and its signature is discarded. A failed signing
         // is terminal, and no relay was published to and no attempt timeout was
         // armed (C-DLV section 4.3), so no relay outcome of this attempt is set.
+        // Under containment the outcome of the build, good or faulty, is
+        // discarded and records no code.
         if (stopped) return;
+        if (contained()) return;
         if (item.state !== STATE_IN_FLIGHT) return;
         if (!built.ok) {
           const to = applicableFailedState(item);
@@ -1639,7 +1742,8 @@ export function createOutbox(options) {
         // C-DLV section 4.4: the reading is taken again once the signature
         // completed, so that an event signed at or after the deadline is never
         // published and the deadline transition applies instead.
-        reading = callSyncPort(read.clock, 'now');
+        reading = callLivePort(read.clock, 'now');
+        if (contained()) return;
         if (!reading.ok || !isValidClockValue(reading.value)) {
           applyTerminalFromFault(item, SdkResultCode.E_SDK_INTERNAL);
           return;
@@ -1672,6 +1776,8 @@ export function createOutbox(options) {
    * @param {object} item
    */
   async function publishAttempt(item) {
+    // Containment publishes nothing and is not a fault of the item.
+    if (contained()) return;
     for (let index = 0; index < item.outcomes.length; index += 1) {
       // C-DLV section 5.3: an entry is set back to PENDING for a new attempt
       // unless it is already ACCEPTED for this item.
@@ -1690,18 +1796,47 @@ export function createOutbox(options) {
       return;
     }
     let attempt;
+    let thrown = false;
     try {
+      if (contained()) return;
       attempt = publish(item.event);
     } catch {
-      applyTerminalFromFault(item, SdkResultCode.E_SDK_INTERNAL);
-      return;
+      thrown = true;
     }
-    if (attempt === null || typeof attempt !== 'object') {
+    const carrier = !thrown && attempt !== null && typeof attempt === 'object';
+    // The two gates are the first use of the attempt object: nothing is read
+    // from it, registered on it or scanned before they are assigned, so even a
+    // malformed attempt, or one whose members contain the client, already
+    // refuses acknowledgements and late publications. The second assignment is
+    // tried whether or not the first one faulted.
+    let acceptGateFault = false;
+    if (carrier) {
+      try {
+        attempt.acceptGate = () => acceptanceAllowed(item, attempt);
+      } catch {
+        acceptGateFault = true;
+      }
+      try {
+        attempt.latePublishGate = () => isPublishable(item, attempt);
+      } catch {
+        /* the late publication gate is a narrowing only, and no acceptance can
+           be recorded through it anyway */
+      }
+    }
+    // From the seam call on, a fault of its result is an internal fault of the
+    // item only while the client is not contained. A refusal of the containment
+    // barrier never becomes a code: the item keeps its state and its deadline
+    // fails it (C-DLV section 4.4).
+    const fault = () => {
+      if (contained()) return;
       applyTerminalFromFault(item, SdkResultCode.E_SDK_INTERNAL);
+    };
+    if (!carrier) {
+      fault();
       return;
     }
     if (typeof attempt.onOutcome !== 'function' || typeof attempt.onSettled !== 'function') {
-      applyTerminalFromFault(item, SdkResultCode.E_SDK_INTERNAL);
+      fault();
       return;
     }
     let live;
@@ -1713,29 +1848,21 @@ export function createOutbox(options) {
     if (!Array.isArray(live)) {
       // C-DLV section 5.3 pairs `outcomes` with the configured relays in `j`
       // order; an attempt of the seam without that array is malformed.
-      applyTerminalFromFault(item, SdkResultCode.E_SDK_INTERNAL);
+      fault();
       return;
     }
     item.attempt = attempt;
     item.lastAttempt = attempt;
-    try {
-      attempt.acceptGate = () => acceptanceAllowed(item, attempt);
-    } catch {
-      applyTerminalFromFault(item, SdkResultCode.E_SDK_INTERNAL);
+    if (acceptGateFault) {
+      fault();
       return;
-    }
-    try {
-      attempt.latePublishGate = () => isPublishable(item, attempt);
-    } catch {
-      /* the late publication gate is a narrowing only; the item keeps its
-         acceptGate, and no acceptance can be recorded through it anyway */
     }
     try {
       attempt.onOutcome((relayIndex, outcome) => {
         onRelayOutcome(item, attempt, relayIndex, outcome);
       });
     } catch {
-      applyTerminalFromFault(item, SdkResultCode.E_SDK_INTERNAL);
+      fault();
       return;
     }
     try {
@@ -1743,7 +1870,7 @@ export function createOutbox(options) {
         onAttemptSettled(item, attempt);
       });
     } catch {
-      applyTerminalFromFault(item, SdkResultCode.E_SDK_INTERNAL);
+      fault();
       return;
     }
     // The attempt may already carry outcomes at this instant; an outcome of a
@@ -1780,10 +1907,15 @@ export function createOutbox(options) {
    */
   function acceptanceAllowed(item, attempt) {
     if (stopped) return false;
+    // Containment refuses every acknowledgement, in every state and before any
+    // port; it is checked again once the clock was read, so a clock that
+    // contains the client never yields consent.
+    if (contained()) return false;
     if (ACK_IGNORED_STATES.has(item.state)) return false;
     if (item.attempt !== attempt && item.lastAttempt !== attempt) return false;
     if (item.state !== STATE_IN_FLIGHT) return true;
-    const reading = callSyncPort(read.clock, 'now');
+    const reading = callLivePort(read.clock, 'now');
+    if (contained()) return false;
     if (!reading.ok || !isValidClockValue(reading.value)) return false;
     return reading.value < item.deadlineAt;
   }
@@ -1803,10 +1935,14 @@ export function createOutbox(options) {
    * @returns {boolean}
    */
   function isPublishable(item, attempt) {
+    if (contained()) return false;
     if (stopped) return false;
     if (item.state !== STATE_IN_FLIGHT) return false;
     if (item.attempt !== attempt) return false;
-    const reading = callSyncPort(read.clock, 'now');
+    // The clock is read only while the client is not contained, and a clock
+    // that contains the client never yields consent.
+    const reading = callLivePort(read.clock, 'now');
+    if (contained()) return false;
     if (!reading.ok || !isValidClockValue(reading.value)) return false;
     return reading.value < item.deadlineAt;
   }
@@ -1856,7 +1992,11 @@ export function createOutbox(options) {
       // is an internal fault of the item, and an expired one applies the
       // deadline transition.
       if (!isPublishable(item, attempt)) {
-        const reading = callSyncPort(read.clock, 'now');
+        // Under containment the refusal has no clock cause to look for: the
+        // clock is not read, and an acknowledgement refused because the client
+        // is contained records neither a code nor a transition.
+        const reading = callLivePort(read.clock, 'now');
+        if (contained()) return;
         if (!reading.ok || !isValidClockValue(reading.value)) {
           applyTerminalFromFault(item, SdkResultCode.E_SDK_INTERNAL);
           return;
@@ -1867,6 +2007,9 @@ export function createOutbox(options) {
       if (mirrored) item.outcomes[relayIndex] = outcome;
       if (item.receiptMode === RECEIPT_MODE_RECIPIENT_RECEIPT) {
         recordTransition(item, STATE_AWAITING_RECEIPT, null);
+        // A sink that contained the client ends the progress here: the held
+        // receipt records no further transition.
+        if (contained()) return;
         if (item.receipt !== null && !TERMINAL_STATES.has(item.state)) {
           // A held receipt (C-DLV section 7.3): the item moves at once, two
           // transitions with two events.
@@ -1909,16 +2052,29 @@ export function createOutbox(options) {
       applyTerminalFromFault(item, SdkResultCode.E_SDK_INTERNAL);
       return;
     }
+    // The two ports reach `planRetry` as views that start nothing once the
+    // client is contained and that note whether a port was reached at all: an
+    // exhausted item touches none and still fails at once.
+    let touched = false;
+    let thrown = false;
     let decision;
+    const view = (port, name) => livePortView(port, name, () => { touched = true; });
     try {
       decision = planRetry({
         attempts: item.attempts,
         maxAttempts: maxAttempts.value,
-        clock: read.clock,
+        clock: view(read.clock, 'now'),
         deadlineAt: item.deadlineAt,
-        random: read.random,
+        random: view(read.random, 'nextUint32'),
       });
     } catch {
+      thrown = true;
+    }
+    // Containment that landed before or inside a port of the plan ends the
+    // retry here, before the outcome is interpreted: it is not a fault and it
+    // records no code. The deadline still fails the item (C-DLV section 4.4).
+    if (touched && contained()) return;
+    if (thrown) {
       applyTerminalFromFault(item, SdkResultCode.E_SDK_INTERNAL);
       return;
     }
@@ -1946,6 +2102,8 @@ export function createOutbox(options) {
     }
     if (!recordTransition(item, STATE_QUEUED, null)) return;
     if (!armRetry(item, decision.delayMs)) {
+      // A retry timer refused because the client is contained is not a fault.
+      if (contained()) return;
       applyTerminalFromFault(item, SdkResultCode.E_SDK_INTERNAL);
     }
   }
@@ -2149,7 +2307,8 @@ export function createOutbox(options) {
       const eventId = argument.eventId;
       const recipient = argument.recipient;
       if (typeof eventId !== 'string') return failure(SdkResultCode.E_SDK_INVALID_ARGUMENT);
-      if (!isLowerHexOfLength(recipient, 64)) return failure(SdkResultCode.E_SDK_INVALID_ARGUMENT);
+      if (contained()) return containedFailure();
+    if (!isLowerHexOfLength(recipient, 64)) return failure(SdkResultCode.E_SDK_INVALID_ARGUMENT);
 
       let target = null;
       for (const item of items.values()) {
@@ -2163,7 +2322,12 @@ export function createOutbox(options) {
       if (target.recipient !== recipient) return refused(target.deliveryId);
       if (target.receipt !== null) return refused(target.deliveryId);
 
-      const reading = callSyncPort(read.clock, 'now');
+      // The clock is read only while the client is not contained, and a clock
+      // that contains the client refuses the receipt as the entry check does,
+      // before the reading is interpreted: no fault, expiry, transition or held
+      // receipt follows.
+      const reading = callLivePort(read.clock, 'now');
+      if (contained()) return containedFailure();
       if (!reading.ok || !isValidClockValue(reading.value)) {
         applyTerminalFromFault(target, SdkResultCode.E_SDK_INTERNAL);
         return refused(target.deliveryId);
