@@ -74,9 +74,27 @@ wire version, result/event enumeration, envelope or stored schema changes in G3.
 
 - The exact interface version string is `styx-m3-sdk/0.4.0-experimental`. It is exported as the constant `SDK_INTERFACE_VERSION`. It replaces `styx-m3-sdk/0.3.1-experimental` (M3-RECEIVE-1, #556 and #557); a configuration carrying the older string returns `E_SDK_UNSUPPORTED_VERSION`.
 - Independently, `SDK_WIRE_VERSION` is `styx-m3-sdk/0.3.0-experimental`, exported by `wire-version.js` and re-exported by the public module. It alone is written/checked in every `v` tag of kinds 4741, 4742, 4743 and the 4744 Welcome rumor. Kinds 1059 and 13 are unchanged and carry no new `v` tag. This preserves the existing experimental 0.3.0 wire; it is not a protocol interoperability claim. Interface 0.4.0 changes no kind, tag, field, content or bound on the wire.
-- `createStyxClient(config)` requires `config.interfaceVersion` to equal that string exactly (byte-for-byte, case-sensitive). Any other value, including a missing one, returns `E_SDK_UNSUPPORTED_VERSION` and creates no client. There is no negotiation, range, downgrade or fallback.
+- `createStyxClient(config)` requires `config.interfaceVersion` to equal exactly one member of the closed version set of this section (byte-for-byte, case-sensitive). Any other value, including a missing one, returns `E_SDK_UNSUPPORTED_VERSION` and creates no client. There is no negotiation, range, downgrade or fallback, and the version a client was created with governs its version-dependent rules (§4.4, §5.4).
 - The version is experimental. It carries no stability, compatibility or deprecation promise to third parties before a later owner act. Any change to an entry point, field, code, state, event kind, port method, bound inherited from §2 or allowed import requires a new hash-ratified version of this document with a new version string.
 - SDK-internal on-wire structures carry or are keyed by `SDK_WIRE_VERSION`, not `SDK_INTERFACE_VERSION`, as `C-DLV` specifies; an inbound delivery structure from any other wire version is not interpreted: it emits `INBOUND_DISCARDED` with `E_SDK_INBOUND_INVALID` and nothing else. Invitation candidates on their independent subscriptions are instead ignored without an event (§4.2).
+
+- **Interface 0.5.0 and the closed version set.** The closed set of interface versions the SDK
+  recognises is exactly `styx-m3-sdk/0.4.0-experimental` and `styx-m3-sdk/0.5.0-experimental`. It is
+  exported as the frozen array `SDK_SUPPORTED_INTERFACE_VERSIONS`; no other string is a member.
+  `SDK_INTERFACE_VERSION` remains `styx-m3-sdk/0.4.0-experimental`, the historical default a caller
+  obtains when it names no version. Interface 0.5.0 admits the Tor profile of §4.4; 0.4.0 forbids it.
+  `SDK_WIRE_VERSION` remains `styx-m3-sdk/0.3.0-experimental`, and interface 0.5.0 changes no kind,
+  tag, field, content or bound on the wire.
+- **`isKnownResultCode(code, version)`.** The predicate gains one optional parameter with the
+  historical default: `isKnownResultCode(code, version = 'styx-m3-sdk/0.4.0-experimental')`. Every
+  existing call therefore keeps its existing meaning byte for byte. With `version` equal to
+  `styx-m3-sdk/0.5.0-experimental` it answers for that version's code set (§5.4); with a string that
+  is not a member of `SDK_SUPPORTED_INTERFACE_VERSIONS` it returns `false` for every `code`,
+  including a code of 0.4.0, and never throws. It remains the only export that returns no result
+  envelope.
+- **No new default.** Interface 0.5.0 introduces no built-in value of any kind: a Tor-profile
+  configuration that omits any of the four timing fields of §4.4 is rejected, never completed from a
+  default, and no component of the SDK substitutes one.
 
 ## 4. Entry points
 
@@ -86,12 +104,13 @@ The single public module is `styx-js/src/sdk/index.js` (card `I-SDK`). It export
 | --- | --- | --- |
 | `SDK_INTERFACE_VERSION` | frozen string constant | §3. |
 | `SDK_WIRE_VERSION` | frozen string constant | Independent experimental wire tag value (§3). |
+| `SDK_SUPPORTED_INTERFACE_VERSIONS` | frozen array of strings | The closed set of interface versions of §3: `styx-m3-sdk/0.4.0-experimental` and `styx-m3-sdk/0.5.0-experimental`. |
 | `SdkResultCode` | frozen object, code → code | The closed set of §5. |
 | `DeliveryState` | frozen object, state → state | The closed set of §6. |
 | `RelayOutcome` | frozen object, outcome → outcome | The closed set of §6.3. |
 | `ClientState` | frozen object, state → state | `CREATED`, `RUNNING`, `STOPPED`. |
 | `SdkEventKind` | frozen object, kind → kind | The closed set of §7. |
-| `isKnownResultCode(code)` | pure predicate | Returns the boolean `true` only for a member of `SdkResultCode` and `false` for every other value. It is the only export that returns no result envelope, and it never throws. |
+| `isKnownResultCode(code, version?)` | pure predicate | Returns the boolean `true` only for a member of the code set of the named version and `false` for every other value (§3). It is the only export that returns no result envelope, and it never throws. |
 | `createStyxClient(config)` | function | §4.1. |
 
 `styx-js/src/sdk/client.js` holds the client implementation and is not imported by consumers directly.
@@ -112,6 +131,7 @@ Synchronous. Returns a result envelope (§5.1) for every input value, including 
 | `clock` | no | closed object `{ now, setTimer, clearTimer }` (§8.4). Absent means the built-in `Date.now`, `setTimeout` and `clearTimeout`. |
 | `random` | no | closed object `{ nextUint32 }` (§8.4). Absent means the built-in `crypto.getRandomValues`. |
 | `delivery` | no | closed object `{ maxAttempts, deadlineMs, perRelayTimeoutMs, receiptMode }`. Each numeric field, when present, is a positive safe integer within the bounds `C-DLV` fixes; `receiptMode` is `RECIPIENT_RECEIPT` or `RELAY_ACCEPTANCE_ONLY`. An absent field takes the finite default `C-DLV` fixes. `Infinity`, `NaN`, `0`, negatives, non-integers and out-of-bound values REJECT. |
+| `transport` | no | closed object `{ profile, socketFactory?, connectTimeoutMs? }` (§4.4). Absent means the historical direct profile with the host `WebSocket` and no factory. `profile` is mandatory when `transport` is present and is exactly `DIRECT` or `TOR_SOCKS5_ONION`; any other value REJECTs with `E_SDK_INVALID_CONFIG` before the factory is read. `socketFactory` is mandatory in the Tor profile and optional in the direct profile. In the Tor profile the four timing fields `connectTimeoutMs`, `perRelayTimeoutMs`, `maxAttempts` and `deadlineMs` are mandatory and explicit, `publicRelayHosts` MUST be absent, and a syntactically valid relay the profile forbids REJECTs with `E_SDK_PROFILE_VIOLATION`. |
 
 The `publicRelayHosts` host-name rule is: 1–253 characters, at least two labels separated by single dots, no leading or trailing dot; each label has 1–63 characters from lowercase ASCII `a`–`z`, `0`–`9` and `-`, neither starting nor ending with `-`. The last label matches neither `^[0-9]+$` nor `^0x[0-9a-f]*$` (no WHATWG ends-in-a-number IPv4 reading; `0xzz` remains a label). Uppercase, non-ASCII, `%`, `_`, `:` and every other character REJECT; nothing is normalised. Internationalised names use their ASCII `xn--` form.
 
@@ -163,6 +183,131 @@ Inbound application messages are delivered only through `MESSAGE_RECEIVED` event
 
 With `ports.receiveState`, kind-4741 messages follow §8.5 instead: the session port's `open` is not called for them; an admitted event is staged durably, opened with `openCandidate` and committed, and only a committed application result is emitted as `MESSAGE_RECEIVED` (§7.1), redelivered until `acknowledgeMessage`. A committed rejection emits `INBOUND_DISCARDED` with `E_SDK_SESSION_FAILED` once and is never emitted as a message. Delivery stays at least once; the application de-duplicates by `eventId`.
 
+### 4.4 Transport profile and public socket-factory port
+
+`config.transport` (§4.1) selects the transport profile and is the only configuration through which
+a caller may replace the transport that reaches a relay. Its closed object is
+`{ profile, socketFactory?, connectTimeoutMs? }`.
+
+- **`profile`** is mandatory when `transport` is present and is exactly `DIRECT` or
+  `TOR_SOCKS5_ONION`. Any other value REJECTs with `E_SDK_INVALID_CONFIG` before the factory is read.
+  `transport` absent means the historical direct profile with the host `WebSocket` and no factory,
+  and no rule of this section applies to it.
+- **`socketFactory`**, when present, is a closed object exposing a function `createSocket(url, context)`.
+  It is mandatory in the Tor profile and optional in the direct profile. A missing, non-function or
+  otherwise unusable `createSocket` REJECTs with `E_SDK_INVALID_CONFIG`.
+- **`connectTimeoutMs`** is a positive safe integer in the range `C-DLV` §3 fixes for the selected
+  profile.
+
+**No default in the Tor profile.** With `profile: 'TOR_SOCKS5_ONION'` the four timing fields
+`connectTimeoutMs`, `perRelayTimeoutMs`, `maxAttempts` and `deadlineMs` are mandatory and explicit,
+in the Tor ranges and under the three cross-field constraints of `C-DLV` §3. An omitted,
+out-of-range or non-integer field REJECTs with `E_SDK_INVALID_CONFIG`, and no built-in value is
+substituted at any level, including inside the adapter. The same profile requires `publicRelayHosts`
+to be **absent**: a present key, even with an empty or `undefined` value, REJECTs with
+`E_SDK_PROFILE_VIOLATION`, because key presence is checked and not emptiness.
+
+**The socket-factory contract.** `createSocket(url, context)` is called synchronously and MUST return
+synchronously:
+
+- **Return.** An object with at least `send(data)`, `close()`, a readable `readyState` property and
+  four assignable slots `onopen`, `onmessage`, `onclose` and `onerror`. The numeric `readyState`
+  values are `CONNECTING = 0`, `OPEN = 1`, `CLOSING = 2` and `CLOSED = 3`.
+- **Refusal.** A throw, a promise or thenable, a non-object, `null`, or an object missing any of
+  those members is a port refusal of that call, not a delayed failure: it is
+  `E_SDK_TRANSPORT_UNAVAILABLE` with that endpoint's transport budget immediately exhausted
+  (`C-DLV` §4.4), and no attempt is started against the refused socket.
+- **No event before return.** The factory MUST NOT invoke any of the four slots before it returns;
+  the SDK installs its callbacks after the call. An invocation before the return is ignored and the
+  socket is treated as refused.
+- **`context`** is frozen and has exactly the members
+  `{ isolationKey, relayUrl, purpose, connectTimeoutMs, signal }`. `purpose` is `DELIVERY` or
+  `INVITE`; `relayUrl` is the single endpoint identity serialisation of §4.6; `isolationKey` is the
+  credential of §4.5; `signal` is an additional handshake-cancellation signal and never replaces the
+  SDK's own cancellation.
+- **Release confirmation.** `onclose` is the confirmation that the socket's resources have been
+  released. An `onclose` emitted by a wrapper before its resources are released does not count as
+  that confirmation.
+- **Cleanup limit and reserve.** The SDK calls `close()` on every socket it abandons, including a
+  socket that never opened, and waits for the release confirmation for at most `L` of host time,
+  where `L` and the total cleanup reserve `R_clean` are fixed by `C-DLV` §3 with
+  `L < P = floor(perRelayTimeoutMs / 2)` and `L + R_clean ≤ P`. When `L` expires the SDK force-closes
+  through `close()` and disposes its own state; a missing confirmation after that is the port's
+  defect, is reported as such, and never extends the enclosing bound. The core cannot destroy
+  resources a nonconforming port hides.
+
+The port is the only networking the SDK performs on the covered path. The core imports no SOCKS, TLS
+or other networking library, reads no environment proxy variable, and follows no redirect, discovery,
+NIP-05, WebRTC, STUN or push fallback when the factory is absent, refuses or fails (§4.1, §9, §10).
+The internal seam that creates relay pools from in-process fakes keeps its existing name and is not
+reachable from public wiring; the new seam through which sockets are created is the public factory
+above, and the two are mutually exclusive for one client: a client created with a factory never
+reaches the historical pool seam, and a client created without one never reaches the factory
+(`C-DLV` §5.3).
+
+### 4.5 Tor-instance prerequisites and isolation credential
+
+The SDK neither reads a Tor configuration file nor a control port, and it cannot attest any of the
+four prerequisites of a conforming Tor instance: a SOCKS port restricted to onion traffic
+(`OnionTrafficOnly`); no address mapping applicable to the configured onions, including wildcards; a
+control port either disabled or authenticated, with declared operators and mapping permissions and no
+open unauthenticated controller; and a client-only instance with no hidden-service directory,
+onion-routing or directory port. A violation of any of them can substitute a destination after a
+formally correct `CONNECT`. The SDK declares these prerequisites, refuses to infer them and makes no
+promise about them; the bench proves them separately, and a proxy configured to map a configured
+onion to clearnet or to another onion MUST fail that proof.
+
+The requested isolation is a per-endpoint proxy credential, not a promise of physically distinct
+circuits:
+
+```text
+isolationKey = base64url(HMAC-SHA-256(K, "styx-tor-isolation/v1" || 0x00 || identityTag || 0x00 || canonicalRelayUrl || 0x00 || purpose))
+```
+
+`K` is 32 secure random bytes generated once per client instance from the same source the SDK already
+uses for `deliveryId` randomness; it is never persisted, never written to a log and never exposed.
+`identityTag` is the 64 ASCII bytes of the lowercase hexadecimal public key of the identity port;
+`canonicalRelayUrl` is the endpoint identity serialisation of §4.6; `purpose` is the ASCII value
+`DELIVERY` or `INVITE`; the encoding is RFC 4648 base64url without padding. The credential is
+therefore stable across reconnections of one instance and different for every identity, endpoint,
+purpose and instance, and cannot be recomputed from public data alone; it does not protect against
+correlation performed by other means. The direct profile uses the configured relay string as its
+isolation input and derives no credential from it.
+
+The adapter uses the authentication format supported by the pinned Tor version, with no silent
+alternative method: if that method is not negotiated, the connection is refused as a transport
+failure instead of being retried with another one. Accepting distinct credentials does not prove
+isolation; the effective SOCKS port policy is verified separately, including during reconnections.
+No credential appears in SDK or bench logs. A Tor controller's own event stream can contain them: the
+SDK declares that limit and promises nothing about what an external controller records, and the
+bench redacts them in its controller logs.
+
+### 4.6 Onion relay identity
+
+In the Tor profile a configured relay is a remote onion v3 endpoint only: scheme `ws` or `wss`, host
+exactly 56 lowercase base32 characters followed by `.onion`, the version byte decoded from the first
+five characters equal to `0x03`, and the two checksum characters equal to the first two bytes of
+`SHA3-256(".onion checksum" || PUBKEY || 0x03)`, where `PUBKEY` is the decoded 32-byte public key. No
+normalisation of any kind is applied: no case folding, no padding, no percent-decoding and no
+re-encoding, so a host that is not already lowercase REJECTs. The scheme is lowercase; there is no
+trailing slash, path, query, fragment or userinfo; an explicit port is admitted only in the range
+1–65535 without leading zeros, and an absent port is the scheme default. A clearnet host, an IP
+literal, a loopback address, and a short, long or malformed onion all REJECT, and `publicRelayHosts`
+MUST be absent (§4.4).
+
+The endpoint identity is one value: the ASCII triple of scheme, host and explicit port, with the
+default port written explicitly, serialised as a URL without a trailing slash. That same
+serialisation is what the factory receives as `context.relayUrl`, what the isolation credential of
+§4.5 hashes, and what a receive cursor names; an explicit `:80` therefore creates no second relay and
+loses no cursor. Two configured relays whose endpoint identities are equal REJECT as duplicates.
+
+The direct profile keeps its historical rules, including loopback `ws` with path and query and
+normalised allowlisted `wss` hosts, with one exception in both versions: a remote onion endpoint is
+REJECTed before any socket, DNS resolution or relay attempt, with `E_SDK_INVALID_CONFIG` in 0.4.0 and
+`E_SDK_PROFILE_VIOLATION` in 0.5.0. The direct profile's endpoint identity remains the configured
+string, with no new canonicalisation.
+
+
 ## 5. Result envelope and codes
 
 ### 5.1 Envelope
@@ -210,6 +355,8 @@ Nothing else is returned. A failure carries no message text, stack, upstream err
 | `E_SDK_RECEIVE_STATE_CONFLICT` | (receive-state port and `RECEIVE_STATE_FAILED` only) A write named a revision other than the current one. |
 | `E_SDK_RECEIVE_STATE_CAPACITY` | (receive-state port only) A `commit` was refused for capacity and wrote nothing. |
 | `E_SDK_UNKNOWN_MESSAGE` | `acknowledgeMessage` named no acknowledgeable application result (§4.2). |
+| `E_SDK_PROFILE_VIOLATION` | (`createStyxClient` only) A syntactically valid relay or a configuration value is forbidden by the selected transport profile (§4.4, §4.6). |
+| `E_SDK_TRANSPORT_UNAVAILABLE` | (`lastCode` and method results only) The transport budget of every endpoint is exhausted, or the factory structurally refused a socket (§4.4; `C-DLV` §4.4). |
 
 `E_SDK_INBOUND_INVALID`, `E_SDK_SESSION_FAILED` and `E_SDK_UNKNOWN_CODE` are the only codes that appear in `INBOUND_DISCARDED`: the first for parsing, version and signature failures, the second for a failed `open`, the third when a lane component or the session port yields a value outside the closed sets (§5.3). `E_SDK_INBOUND_INVALID` never appears in a method result.
 
@@ -224,20 +371,20 @@ When a method other than `shutdown()` fails, it makes no change visible to the c
 
 ### 5.4 Method → code table
 
-A method never returns a code outside its row (§12). `E_SDK_RECEIVE_STATE_FAILED`, `E_SDK_RECEIVE_STATE_INCOMPATIBLE` and `E_SDK_UNKNOWN_MESSAGE` are returned only with `ports.receiveState`; without it, `acknowledgeMessage` returns `E_SDK_NOT_CONFIGURED` once started.
+A method never returns a code outside its row (§12). `E_SDK_RECEIVE_STATE_FAILED`, `E_SDK_RECEIVE_STATE_INCOMPATIBLE` and `E_SDK_UNKNOWN_MESSAGE` are returned only with `ports.receiveState`; without it, `acknowledgeMessage` returns `E_SDK_NOT_CONFIGURED` once started. The two codes marked `0.5.0 only` are admitted by a client created with `styx-m3-sdk/0.5.0-experimental` and by no other version: a client created with `styx-m3-sdk/0.4.0-experimental` never returns them, and a value of either code reaching it from a component or port reads as `E_SDK_UNKNOWN_CODE` (§5.3). `E_SDK_PROFILE_VIOLATION` is a configuration-surface code and never appears in `lastCode`; `E_SDK_TRANSPORT_UNAVAILABLE` appears in `lastCode` and in the rows above and nowhere else.
 
 | Method | Codes |
 | --- | --- |
-| `createStyxClient` | `E_SDK_UNSUPPORTED_VERSION`, `E_SDK_INVALID_CONFIG` |
-| `start` | `E_SDK_ALREADY_STARTED`, `E_SDK_CLIENT_STOPPED`, `E_SDK_STORAGE_NOT_EMPTY`, `E_SDK_NO_RELAY_AVAILABLE`, `E_SDK_STORAGE_FAILED`, `E_SDK_IDENTITY_FAILED`, `E_SDK_INTERNAL`, `E_SDK_UNKNOWN_CODE`, `E_SDK_RECEIVE_STATE_FAILED`, `E_SDK_RECEIVE_STATE_INCOMPATIBLE` |
-| `send` | `E_SDK_NOT_STARTED`, `E_SDK_CLIENT_STOPPED`, `E_SDK_INVALID_ARGUMENT`, `E_SDK_PAYLOAD_TOO_LARGE`, `E_SDK_QUEUE_FULL`, `E_SDK_STORAGE_FAILED`, `E_SDK_SESSION_FAILED`, `E_SDK_INTERNAL`, `E_SDK_UNKNOWN_CODE`, `E_SDK_RECEIVE_STATE_FAILED` |
+| `createStyxClient` | `E_SDK_UNSUPPORTED_VERSION`, `E_SDK_INVALID_CONFIG`, `E_SDK_PROFILE_VIOLATION` (0.5.0 only) |
+| `start` | `E_SDK_ALREADY_STARTED`, `E_SDK_CLIENT_STOPPED`, `E_SDK_STORAGE_NOT_EMPTY`, `E_SDK_NO_RELAY_AVAILABLE`, `E_SDK_STORAGE_FAILED`, `E_SDK_IDENTITY_FAILED`, `E_SDK_INTERNAL`, `E_SDK_UNKNOWN_CODE`, `E_SDK_RECEIVE_STATE_FAILED`, `E_SDK_RECEIVE_STATE_INCOMPATIBLE`, `E_SDK_TRANSPORT_UNAVAILABLE` (0.5.0 only) |
+| `send` | `E_SDK_NOT_STARTED`, `E_SDK_CLIENT_STOPPED`, `E_SDK_INVALID_ARGUMENT`, `E_SDK_PAYLOAD_TOO_LARGE`, `E_SDK_QUEUE_FULL`, `E_SDK_STORAGE_FAILED`, `E_SDK_SESSION_FAILED`, `E_SDK_INTERNAL`, `E_SDK_UNKNOWN_CODE`, `E_SDK_RECEIVE_STATE_FAILED`, `E_SDK_TRANSPORT_UNAVAILABLE` (0.5.0 only) |
 | `getDelivery` | `E_SDK_NOT_STARTED`, `E_SDK_INVALID_ARGUMENT`, `E_SDK_UNKNOWN_DELIVERY`, `E_SDK_STORAGE_FAILED`, `E_SDK_INTERNAL`, `E_SDK_UNKNOWN_CODE` |
 | `cancel` | `E_SDK_NOT_STARTED`, `E_SDK_CLIENT_STOPPED`, `E_SDK_INVALID_ARGUMENT`, `E_SDK_UNKNOWN_DELIVERY`, `E_SDK_DELIVERY_TERMINAL`, `E_SDK_STORAGE_FAILED`, `E_SDK_INTERNAL`, `E_SDK_UNKNOWN_CODE` |
 | `onEvent` | `E_SDK_INVALID_ARGUMENT`, `E_SDK_INTERNAL`, `E_SDK_UNKNOWN_CODE` |
 | `shutdown` | `E_SDK_CLIENT_STOPPED` |
-| `publishKeyPackage` | `E_SDK_NOT_STARTED`, `E_SDK_CLIENT_STOPPED`, `E_SDK_NOT_CONFIGURED`, `E_SDK_NO_RELAY_AVAILABLE`, `E_SDK_INTERNAL`, `E_SDK_UNKNOWN_CODE`, `E_SDK_SESSION_FAILED`, `E_SDK_IDENTITY_FAILED`, `E_SDK_PUBLISH_NOT_ACCEPTED`, `E_SDK_RECEIVE_STATE_FAILED` |
-| `invite` | `E_SDK_NOT_STARTED`, `E_SDK_CLIENT_STOPPED`, `E_SDK_NOT_CONFIGURED`, `E_SDK_NO_RELAY_AVAILABLE`, `E_SDK_INTERNAL`, `E_SDK_UNKNOWN_CODE`, `E_SDK_INVALID_ARGUMENT`, `E_SDK_KEYPACKAGE_NOT_FOUND`, `E_SDK_SESSION_FAILED`, `E_SDK_IDENTITY_FAILED`, `E_SDK_PUBLISH_NOT_ACCEPTED`, `E_SDK_RECEIVE_STATE_FAILED` |
-| `acceptInvite` | `E_SDK_NOT_STARTED`, `E_SDK_CLIENT_STOPPED`, `E_SDK_NOT_CONFIGURED`, `E_SDK_NO_RELAY_AVAILABLE`, `E_SDK_INTERNAL`, `E_SDK_UNKNOWN_CODE`, `E_SDK_INVALID_ARGUMENT`, `E_SDK_SESSION_FAILED`, `E_SDK_INVITE_TIMEOUT`, `E_SDK_RECEIVE_STATE_FAILED` |
+| `publishKeyPackage` | `E_SDK_NOT_STARTED`, `E_SDK_CLIENT_STOPPED`, `E_SDK_NOT_CONFIGURED`, `E_SDK_NO_RELAY_AVAILABLE`, `E_SDK_INTERNAL`, `E_SDK_UNKNOWN_CODE`, `E_SDK_SESSION_FAILED`, `E_SDK_IDENTITY_FAILED`, `E_SDK_PUBLISH_NOT_ACCEPTED`, `E_SDK_RECEIVE_STATE_FAILED`, `E_SDK_TRANSPORT_UNAVAILABLE` (0.5.0 only) |
+| `invite` | `E_SDK_NOT_STARTED`, `E_SDK_CLIENT_STOPPED`, `E_SDK_NOT_CONFIGURED`, `E_SDK_NO_RELAY_AVAILABLE`, `E_SDK_INTERNAL`, `E_SDK_UNKNOWN_CODE`, `E_SDK_INVALID_ARGUMENT`, `E_SDK_KEYPACKAGE_NOT_FOUND`, `E_SDK_SESSION_FAILED`, `E_SDK_IDENTITY_FAILED`, `E_SDK_PUBLISH_NOT_ACCEPTED`, `E_SDK_RECEIVE_STATE_FAILED`, `E_SDK_TRANSPORT_UNAVAILABLE` (0.5.0 only) |
+| `acceptInvite` | `E_SDK_NOT_STARTED`, `E_SDK_CLIENT_STOPPED`, `E_SDK_NOT_CONFIGURED`, `E_SDK_NO_RELAY_AVAILABLE`, `E_SDK_INTERNAL`, `E_SDK_UNKNOWN_CODE`, `E_SDK_INVALID_ARGUMENT`, `E_SDK_SESSION_FAILED`, `E_SDK_INVITE_TIMEOUT`, `E_SDK_RECEIVE_STATE_FAILED`, `E_SDK_TRANSPORT_UNAVAILABLE` (0.5.0 only) |
 | `acknowledgeMessage` | `E_SDK_NOT_STARTED`, `E_SDK_CLIENT_STOPPED`, `E_SDK_NOT_CONFIGURED`, `E_SDK_INVALID_ARGUMENT`, `E_SDK_UNKNOWN_MESSAGE`, `E_SDK_RECEIVE_STATE_FAILED`, `E_SDK_INTERNAL`, `E_SDK_UNKNOWN_CODE` |
 
 ## 6. Delivery states
@@ -443,10 +590,15 @@ This section is the upper bound for every lane module under `styx-js/src/sdk/**`
 | `styx-js/src/transport/transport-interface.js` (unchanged) | `TransportInterface`, `TransportState`, `TransportMessage` | `src/sdk`, `test/sdk` | existing transport types |
 | `styx-js/src/transport/nostr-transport.js` (unchanged) | `RelayPool` | `src/sdk`, `test/sdk` | existing relay access; signed events are published with `RelayPool.publish` or `RelayPool.publishAndVerify` (§8.3) |
 | `@noble/hashes/sha256` (declared runtime dependency) | `sha256` | `src/sdk`, `test/sdk` | digest of SDK-internal structures, outbound and inbound (including the digest checked by inbound signature verification) |
+| `@noble/hashes/hmac` (additional subpath of the same declared runtime dependency) | `hmac` | `src/sdk` | HMAC-SHA-256 of the isolation credential of §4.5 |
+| `@noble/hashes/sha3` (additional subpath of the same declared runtime dependency) | `sha3_256` | `src/sdk`, `test/sdk` | onion v3 checksum of §4.6 |
 | `@noble/curves/secp256k1` (declared runtime dependency) | `schnorr` | `src/sdk` for `schnorr.verify` only; `test/sdk` also for key generation and signing inside test identity ports | inbound signature check; test keys |
 | `@jest/globals` (declared development dependency) | `describe`, `test`, `it`, `expect`, `beforeAll`, `beforeEach`, `afterAll`, `afterEach`, `jest` | `test/sdk` only | test runner |
 | `ws` (declared development dependency) | `WebSocket`, `WebSocketServer` | `test/sdk` only | loopback relays started inside the test and a `WebSocket` implementation for Node |
 | Node built-ins `node:assert`, `node:events`, `node:net`, `node:http`, `node:timers`, `node:timers/promises`, `node:crypto` | any | `test/sdk` only | test harness |
+| `styx-js/src/transport/tor/**` (the public `./tor` subpath) | `createTorSocketFactory` | the `./tor` subpath's own files and `test/sdk` | the Tor SOCKS5 socket factory of §4.4; imported by no module under `styx-js/src/sdk/**` |
+| `ws` (declared optional peer dependency, exact version fixed below) | `WebSocket` | `styx-js/src/transport/tor/**` and `test/sdk` | RFC 6455 framing in the adapter; without the installed peer the subpath fails closed with `E_TOR_DEPENDENCY_MISSING` |
+| Node built-ins `node:net`, `node:tls`, `node:crypto`, `node:buffer`, `node:stream` | any | `styx-js/src/transport/tor/**` only | SOCKS5h transport of the adapter |
 | Web/runtime globals `WebSocket`, `crypto.getRandomValues`, `setTimeout`, `clearTimeout`, `Date`, `TextEncoder`, `TextDecoder`, `Uint8Array`, `Promise`, `queueMicrotask` | — | `src/sdk`, `test/sdk` | runtime |
 
 G3 adds only the following named imports from
@@ -475,10 +627,10 @@ The M3-RECEIVE-2 reference adapter `styx-js/reference/receive-state/**` and its 
 
 Rules:
 
-- Modules under `styx-js/src/sdk/**` import no `node:` built-in. They run unchanged in a browser, and in Node only when the host provides a global `WebSocket` (Node 18 does not); a test that needs `WebSocket` in Node supplies it from `ws`.
+- Modules under `styx-js/src/sdk/**` import no `node:` built-in. They run unchanged in a browser, and in Node only when the host provides a global `WebSocket` (Node 18 does not); a test that needs `WebSocket` in Node supplies it from `ws`. The Tor adapter under `styx-js/src/transport/tor/**` is the single Node-only component: it is the only file tree allowed to import `node:` built-ins and the `ws` peer, and no module under `styx-js/src/sdk/**` imports it, the `./tor` subpath or any part of it. The isomorphic core therefore stays free of the Tor adapter and of every Node built-in.
 - Apart from the exact G3 policy rows above, no module or test imports `styx-js/src/storage/**`, `styx-js/src/crypto/**`, `styx-js/src/config/**`, `styx-js/apps/**`, any other file under `styx-js/src/transport/**`, or any other export of the two allowed transport files, including `OutboxWorker`, `TransportFailover`, `WebRTCTransport`, `BroadcastChannelTransport` and `NostrChatTransport`.
 - Test files may import test files in their own card's allowlist. No shared test-helper file exists outside a card's allowlist.
-- No new runtime or development dependency, lockfile change, vendored WASM change, pin change or ciphersuite change is allowed. `styx-js/package.json` is not changed.
+- No new runtime or development dependency, vendored WASM change, pin change or ciphersuite change is allowed. The `@noble/hashes/hmac` and `@noble/hashes/sha3` rows above add subpaths of an already declared runtime dependency and therefore introduce no new dependency. `styx-js/package.json` is not changed by this document; the Tor implementation package changes it exactly twice, and only as prescribed here: it adds the `./tor` entry of its `exports` map pointing at `styx-js/src/transport/tor/index.js`, and it moves `ws` from `devDependencies` to `peerDependencies` with `peerDependenciesMeta.optional = true` at the exact version already resolved in the lockfile (`ws@8.21.0`), updating the lockfile for that move only. The core package floor `engines.node` stays `>=18.0.0`; the `./tor` subpath is declared supported from Node `>=20.0.0`, a floor the bench must confirm and that a later act, never a silent weakening, corrects if it cannot.
 - Lane tests connect only to loopback relays they start inside the test; preview and examples stay loopback-only. A non-loopback relay test string, using an RFC 6761 `.test` or `.invalid` host or a non-loopback IP literal, may appear only when assembled at run time from its parts and is never connected to. No module under `styx-js/src/sdk/**` contains a relay URL literal, relay host name, default list or fallback relay; callers alone supply hosts and endpoints under §4.1.
 
 ## 10. Non-claims and gates
@@ -489,6 +641,50 @@ These statements stay in force verbatim:
 
 - "Styx is under active development and has **not** completed an independent security audit. Do not use current builds for sensitive, high-risk, or life-critical use."
 - "C0.3 remains `NO-GO` for implementation alignment, demo, product, and sensitive use."
+
+**Tor profile (§4.4–§4.6).** The Tor profile is a transport profile, not a security claim. It covers
+exactly one entry point (`createStyxClient` on Node), one profile (`TOR_SOCKS5_ONION`), one reference
+adapter and one verified instance. It makes no promise about the whole process, the application or
+the machine, and it does not claim that the covered client cannot be identified, correlated or
+observed. Application confidentiality remains exactly what the injected session port provides. What
+the profile can prove is bounded: no global socket constructor is reachable on the covered path, a
+URL the profile forbids is rejected before any attempt, no fallback is taken during start-up,
+invitation, catch-up, reconnection or pool replacement, and no local resolver, WebRTC, STUN, fetch or
+push is used on the covered path. It cannot certify an arbitrary port implementation, the caller's
+application, the installation, authenticity or configuration of a Tor instance, a controller, or the
+availability, moderation and retention behaviour of a relay.
+
+The metadata that remains visible is declared field by field, with its observer, purpose, lifetime,
+rotation, cardinality, correlation and mitigation, by the separate documentation this interface
+requires: the delivery events with their author key, recipient tag, kind, `created_at`, sizes, counts
+and version and timing tags; the pairing events, including the KeyPackage publisher and the invitee
+key, whose wrap protections belong to the injected port and not to the transport; the receipt's link
+to the received event; the subscription identifier and the full filter each relay sees in its own
+request, which is not the whole configured relay set, together with the correlation a relay can
+perform by comparing its own observations; the group and epoch inferable from events, tags and
+session headers; and timing, cadence, sizes, identity reuse, a compromised device or web origin, and
+an authorised participant disclosing content. Nothing here attributes any of those protections to
+Tor, and the local resolver is reached for no configured onion name.
+
+The following wordings are forbidden as product claims in this repository's public text, in English
+and in Italian: "anonymous", "anonymity", "untraceable", "unidentifiable", "non tracciabile", "non
+identificabile", "Tor protects metadata", "zero metadata" <!-- claims-lint: allow -->, "hides who
+talks to whom", "ready for sensitive use", "production ready", "qualified", and "the relay cannot
+know anything about you". An explicit negation of the same claim is permitted. The prohibition also
+covers pull-request bodies and comments, task descriptions and mail. The following positive wordings
+become available only after a positive qualification of the bench, and always together with the
+qualification of the runtime, the covered entry point, the reference adapter and the verified
+instance: "Routes relay connections through a local SOCKS5 proxy, with the name passed to the proxy
+and no direct fallback."; "If the proxy is absent, start-up and invitation operations end with an
+explicit error; delivery work still pending ends according to the budget or deadline, with no other
+route."; "Reduces what the relay learns about the network address; it does not hide public keys,
+tags, timing, sizes or correlation between events."; "Experimental, not qualified for sensitive
+use.". `send()` returns `QUEUED` before the network outcome, so no synchronous failure of every
+operation is promised, and an acceptance already received is preserved. Before that qualification
+only the future tense is used and the open gates are declared. A relay acknowledgement proves no
+retention, a recipient receipt proves no persistence on the recipient's device, and no percentile,
+duration or service level is derived from the negative transport report.
+
 
 Implementation of this interface (`I-SDK`) starts only after every `beforeImplementation` gate of the M3 scope record holds, including the owner hash-ratification of this exact file, of `C-DLV` and of `O-SCEN3`, and their merge into `m3/integration`.
 
@@ -521,6 +717,7 @@ The JSON below is normative and closed. Prose clarifies but does not widen it. D
   "exports": [
     "SDK_INTERFACE_VERSION",
     "SDK_WIRE_VERSION",
+    "SDK_SUPPORTED_INTERFACE_VERSIONS",
     "SdkResultCode",
     "DeliveryState",
     "RelayOutcome",
@@ -540,7 +737,8 @@ The JSON below is normative and closed. Prose clarifies but does not widen it. D
       "random",
       "delivery",
       "publicRelayHosts",
-      "receive"
+      "receive",
+      "transport"
     ],
     "relays": {
       "minItems": 1,
@@ -639,7 +837,110 @@ The JSON below is normative and closed. Prose clarifies but does not widen it. D
       },
       "withoutReceiveState": "E_SDK_INVALID_CONFIG"
     },
-    "unknownField": "E_SDK_INVALID_CONFIG"
+    "unknownField": "E_SDK_INVALID_CONFIG",
+    "transport": {
+      "absent": "DIRECT historical profile with the host WebSocket and no factory",
+      "profile": [
+        "DIRECT",
+        "TOR_SOCKS5_ONION"
+      ],
+      "profileViolationCode": "E_SDK_INVALID_CONFIG for an unknown profile value; E_SDK_PROFILE_VIOLATION for a syntactically valid relay the selected profile forbids, 0.5.0 only",
+      "socketFactory": {
+        "member": "createSocket(url, context)",
+        "required": "mandatory in TOR_SOCKS5_ONION, optional in DIRECT",
+        "synchronousReturn": true,
+        "requiredMembers": [
+          "send",
+          "close",
+          "readyState",
+          "onopen",
+          "onmessage",
+          "onclose",
+          "onerror"
+        ],
+        "readyStateValues": {
+          "CONNECTING": 0,
+          "OPEN": 1,
+          "CLOSING": 2,
+          "CLOSED": 3
+        },
+        "refusal": "throw, promise, non-object, null or missing member -> E_SDK_TRANSPORT_UNAVAILABLE with that endpoint transport budget immediately exhausted",
+        "noEventBeforeReturn": true,
+        "context": [
+          "isolationKey",
+          "relayUrl",
+          "purpose",
+          "connectTimeoutMs",
+          "signal"
+        ],
+        "purpose": [
+          "DELIVERY",
+          "INVITE"
+        ],
+        "releaseConfirmation": "onclose after resources are released",
+        "cleanupLimit": "L, strictly below P = floor(perRelayTimeoutMs / 2)",
+        "cleanupReserve": "R_clean, with L + R_clean <= P"
+      },
+      "torProfile": {
+        "noDefault": true,
+        "mandatoryExplicitTimings": [
+          "connectTimeoutMs",
+          "perRelayTimeoutMs",
+          "maxAttempts",
+          "deadlineMs"
+        ],
+        "publicRelayHosts": "must be absent, checked by key presence",
+        "prerequisitesNotAttested": [
+          "SOCKS port restricted to onion traffic",
+          "no address mapping applicable to the configured onions, including wildcards",
+          "control port disabled or authenticated, with declared operators and mapping permissions",
+          "client-only instance without hidden-service directory, onion-routing or directory port"
+        ],
+        "isolationCredential": "base64url(HMAC-SHA-256(K, \"styx-tor-isolation/v1\" || 0x00 || identityTag || 0x00 || canonicalRelayUrl || 0x00 || purpose)), RFC 4648 without padding",
+        "isolationKeySource": "32 secure random bytes per client instance, never persisted or exposed",
+        "authenticationFormat": "the format supported by the pinned Tor version, no silent alternative",
+        "onionEndpoint": {
+          "scheme": [
+            "ws",
+            "wss"
+          ],
+          "host": "56 lowercase base32 characters followed by .onion",
+          "versionByte": "0x03",
+          "checksum": "SHA3-256(\".onion checksum\" || PUBKEY || 0x03) first two bytes",
+          "normalisation": "none",
+          "port": "explicit 1-65535 without leading zeros, or the scheme default",
+          "forbidden": [
+            "clearnet host",
+            "IP literal",
+            "loopback",
+            "path",
+            "query",
+            "fragment",
+            "userinfo",
+            "trailing slash"
+          ],
+          "endpointIdentity": "ASCII scheme, host and explicit port, serialised without a trailing slash; one value for the factory, the isolation credential and the cursors"
+        },
+        "distribution": {
+          "publicSubpath": "./tor",
+          "export": "createTorSocketFactory({ proxyHost, proxyPort })",
+          "peer": "ws@8.21.0, optional exact peer, moved from devDependencies by the implementation package",
+          "missingDependencyCode": "E_TOR_DEPENDENCY_MISSING",
+          "coreEnginesNode": ">=18.0.0 unchanged",
+          "torSubpathNode": ">=20.0.0",
+          "browserBundle": "excluded; the isomorphic core imports no part of the adapter"
+        },
+        "prohibitedFallbacks": [
+          "environment proxy variables",
+          "redirects",
+          "discovery",
+          "NIP-05",
+          "WebRTC",
+          "STUN",
+          "push"
+        ]
+      }
+    }
   },
   "clientStates": [
     "CREATED",
@@ -661,7 +962,8 @@ The JSON below is normative and closed. Prose clarifies but does not widen it. D
         "E_SDK_INTERNAL",
         "E_SDK_UNKNOWN_CODE",
         "E_SDK_RECEIVE_STATE_FAILED",
-        "E_SDK_RECEIVE_STATE_INCOMPATIBLE"
+        "E_SDK_RECEIVE_STATE_INCOMPATIBLE",
+        "E_SDK_TRANSPORT_UNAVAILABLE"
       ]
     },
     "send": {
@@ -678,7 +980,8 @@ The JSON below is normative and closed. Prose clarifies but does not widen it. D
         "E_SDK_SESSION_FAILED",
         "E_SDK_INTERNAL",
         "E_SDK_UNKNOWN_CODE",
-        "E_SDK_RECEIVE_STATE_FAILED"
+        "E_SDK_RECEIVE_STATE_FAILED",
+        "E_SDK_TRANSPORT_UNAVAILABLE"
       ]
     },
     "getDelivery": {
@@ -745,7 +1048,8 @@ The JSON below is normative and closed. Prose clarifies but does not widen it. D
         "E_SDK_SESSION_FAILED",
         "E_SDK_IDENTITY_FAILED",
         "E_SDK_PUBLISH_NOT_ACCEPTED",
-        "E_SDK_RECEIVE_STATE_FAILED"
+        "E_SDK_RECEIVE_STATE_FAILED",
+        "E_SDK_TRANSPORT_UNAVAILABLE"
       ]
     },
     "invite": {
@@ -764,7 +1068,8 @@ The JSON below is normative and closed. Prose clarifies but does not widen it. D
         "E_SDK_SESSION_FAILED",
         "E_SDK_IDENTITY_FAILED",
         "E_SDK_PUBLISH_NOT_ACCEPTED",
-        "E_SDK_RECEIVE_STATE_FAILED"
+        "E_SDK_RECEIVE_STATE_FAILED",
+        "E_SDK_TRANSPORT_UNAVAILABLE"
       ]
     },
     "acceptInvite": {
@@ -781,7 +1086,8 @@ The JSON below is normative and closed. Prose clarifies but does not widen it. D
         "E_SDK_INVALID_ARGUMENT",
         "E_SDK_SESSION_FAILED",
         "E_SDK_INVITE_TIMEOUT",
-        "E_SDK_RECEIVE_STATE_FAILED"
+        "E_SDK_RECEIVE_STATE_FAILED",
+        "E_SDK_TRANSPORT_UNAVAILABLE"
       ]
     },
     "acknowledgeMessage": {
@@ -803,7 +1109,8 @@ The JSON below is normative and closed. Prose clarifies but does not widen it. D
   },
   "createStyxClientCodes": [
     "E_SDK_UNSUPPORTED_VERSION",
-    "E_SDK_INVALID_CONFIG"
+    "E_SDK_INVALID_CONFIG",
+    "E_SDK_PROFILE_VIOLATION"
   ],
   "resultEnvelope": {
     "success": [
@@ -844,7 +1151,9 @@ The JSON below is normative and closed. Prose clarifies but does not widen it. D
     "E_SDK_RECEIVE_STATE_INCOMPATIBLE",
     "E_SDK_RECEIVE_STATE_CONFLICT",
     "E_SDK_RECEIVE_STATE_CAPACITY",
-    "E_SDK_UNKNOWN_MESSAGE"
+    "E_SDK_UNKNOWN_MESSAGE",
+    "E_SDK_PROFILE_VIOLATION",
+    "E_SDK_TRANSPORT_UNAVAILABLE"
   ],
   "inboundDiscardCodes": [
     "E_SDK_INBOUND_INVALID",
@@ -1027,7 +1336,10 @@ The JSON below is normative and closed. Prose clarifies but does not widen it. D
     "orderlyShutdownReportsLost": true,
     "crashReportsNothing": true,
     "normativeWireFormat": false,
-    "relayUrlsInjectedOnly": true
+    "relayUrlsInjectedOnly": true,
+    "torProfileIsNotASecurityClaim": true,
+    "torProfileFallback": "no other route when the factory is absent, refuses or fails",
+    "transportProfileViolationFailsClosed": true
   },
   "imports": {
     "lane": "styx-js/src/sdk/** modules present at the importing card base or in its own allowlist",
@@ -1102,6 +1414,25 @@ The JSON below is normative and closed. Prose clarifies but does not widen it. D
         "allowedIn": [
           "test"
         ]
+      },
+      "@noble/hashes/hmac": {
+        "names": [
+          "hmac"
+        ],
+        "allowedIn": [
+          "src"
+        ],
+        "use": "isolation credential of the Tor profile"
+      },
+      "@noble/hashes/sha3": {
+        "names": [
+          "sha3_256"
+        ],
+        "allowedIn": [
+          "src",
+          "test"
+        ],
+        "use": "onion v3 checksum"
       }
     },
     "nodeBuiltinsTestOnly": [
@@ -1172,6 +1503,24 @@ The JSON below is normative and closed. Prose clarifies but does not widen it. D
         "@jest/globals names"
       ],
       "authority": "M3-RECEIVE-2, contract #570, scope extension #400/6723784844"
+    },
+    "torAdapter": {
+      "path": "styx-js/src/transport/tor/**",
+      "publicSubpath": "./tor",
+      "export": "createTorSocketFactory",
+      "allowedIn": [
+        "the subpath's own files",
+        "test"
+      ],
+      "nodeBuiltins": [
+        "node:net",
+        "node:tls",
+        "node:crypto",
+        "node:buffer",
+        "node:stream"
+      ],
+      "peer": "ws",
+      "importedByCore": false
     }
   },
   "network": {
@@ -1450,7 +1799,11 @@ The JSON below is normative and closed. Prose clarifies but does not widen it. D
     ],
     "atRest": "caller encrypts ciphertext, plaintext until ack, MLS state, peer bindings and metadata; physical erasure not claimed",
     "callerSemantics": "section 8.2 coordinator and section 8.5; not checked by the SDK"
-  }
+  },
+  "sdkSupportedInterfaceVersions": [
+    "styx-m3-sdk/0.4.0-experimental",
+    "styx-m3-sdk/0.5.0-experimental"
+  ]
 }
 ```
 <!-- styx-m3-sdk-interface-json:v1:end -->
@@ -1462,6 +1815,33 @@ A conforming implementation (card `I-SDK`) and its tests demonstrate at least: e
 A conforming validator of the record in §11 rejects: an unknown or missing field; a duplicate key; a code, state, outcome, event kind or port method outside the closed lists; a state without `terminal`; a transition from a terminal state; a transition target outside `deliveryStates`; a method code outside `resultCodes`; a method missing from `methods`; and any `outerBounds` value different from the one above. A conforming implementation never returns, from a method, a code outside that method's own `codes` list in the record; such a return is a conformance failure, not merely a validator concern.
 
 M3-INVITE conformance additionally covers every wire refusal and Model B call in #525, all five-or-none port members, nine client members/22 result codes (ten and 27 since interface 0.4.0), old-version rejection, exact accepted indices and newest/tie selection, host-time bounds with faulty clocks, shutdown order with pending delivery and invitation work, and the single real-engine flow with equal exported secrets, seal/open, rejected credential/Welcome and fresh-state retry. The cleartext test identity port proves no confidentiality.
+
+Conformance of the Tor profile demonstrates: a client created with
+`styx-m3-sdk/0.4.0-experimental` rejects a `transport` configuration and a remote onion endpoint with
+`E_SDK_INVALID_CONFIG`, while a client created with `styx-m3-sdk/0.5.0-experimental` rejects the
+onion in the direct profile with `E_SDK_PROFILE_VIOLATION`; a Tor configuration that omits any of the
+four timing fields, or that carries `publicRelayHosts`, is rejected at creation with zero attempts
+started; `isKnownResultCode` answers per version and returns `false` for an unknown version string
+without throwing; the factory is called synchronously, a throw, promise, non-object or incomplete
+return is `E_SDK_TRANSPORT_UNAVAILABLE` with that endpoint's transport budget immediately exhausted,
+and no callback is honoured before the factory returns; `context` is frozen with exactly the five
+declared members and the isolation credential is stable across reconnections of one instance and
+different for another identity, endpoint, purpose or instance; the onion checksum, length, base32
+alphabet, case and version byte are each rejected on mutation and no normalisation rescues them; the
+endpoint identity is one serialisation, so an explicit default port creates no second relay and loses
+no cursor; `close()` is called on every abandoned socket, the release confirmation is awaited for at
+most `L`, and an expiry force-closes without extending the enclosing bound; and the transitive import
+closure of `styx-js/src/sdk/index.js` contains no module of `styx-js/src/transport/tor/**`.
+
+
+TOR-P0 (contract Issue #627, act #400/7874759032) adds the closed version set and the predicate
+parameter of §3, the `transport` configuration field of §4.1, §4.4 to §4.6, the two 0.5.0 result
+codes with their per-method rows of §5.2 and §5.4, the Tor rows and rules of §9, the Tor paragraphs
+of §10, the corresponding entries of the §11 record and this paragraph, under its own scope extension
+on #400 and its exact-contract approval. It changes no entry point, method, code, state, transition,
+per-relay outcome, public event kind or field, port method or outer bound that interface 0.4.0
+already fixes, and 0.4.0 stays in force unchanged. These bytes remain output candidates until
+separately exact-head hash-ratified.
 
 ## 13. Authority and ratification
 
