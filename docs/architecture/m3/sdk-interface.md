@@ -126,7 +126,7 @@ Synchronous. Returns a result envelope (§5.1) for every input value, including 
 | --- | --- | --- |
 | `interfaceVersion` | yes | exactly one member of the closed version set of §3 (`SDK_SUPPORTED_INTERFACE_VERSIONS`). |
 | `relays` | yes | array of 1 to 16 distinct strings. In DIRECT, each is either a syntactically valid absolute `ws:` or `wss:` URL with no userinfo and no fragment whose host is a loopback IP literal (IPv4 in the loopback block or the IPv6 loopback address), under the unchanged I-SDK RFC 3986 loopback rule, or an allowlisted remote URL under the rule below, subject to the onion refusal of §4.6. Accepted DIRECT strings and order are preserved unchanged. In Tor, §4.6 supplies the onion syntax, canonical endpoint identity and duplicate rule; configured order is preserved. Validation codes and precedence are fixed below and in §5.5. |
-| `publicRelayHosts` | no | array of 1 to 16 pairwise distinct host-name strings under the exact ASCII rule below. Absent means no remote relay is allowed; present `undefined` is invalid. |
+| `publicRelayHosts` | no | DIRECT only: array of 1 to 16 pairwise distinct host-name strings under the exact ASCII rule below; absent means no DIRECT remote relay is allowed and present `undefined` is invalid. In Tor the key MUST be absent and §4.6 alone governs remote onion endpoints. |
 | `ports` | yes | closed object `{ storage, session, identity, receiveState? }`; `storage`, `session` and `identity` are required and must expose their required methods of §8 as functions. The optional invitation group comprises all five session/identity methods of §8.2–§8.3 or none; any partial or non-function group REJECTs with `E_SDK_INVALID_CONFIG`. Without the group, every invitation method returns `E_SDK_NOT_CONFIGURED` in `RUNNING` without calling a port. The optional `receiveState` port (§8.5) is an object or function exposing all seven methods of §8.5 as functions, and when it is present the session port must also expose `openCandidate` and `isKnownSender` (§8.2) as functions; a `receiveState` that is `null` or a primitive, or that lacks any of its seven methods as a function, REJECTs with `E_SDK_INVALID_CONFIG`, as does a missing session method. |
 | `receive` | no | allowed only with `ports.receiveState`; otherwise `E_SDK_INVALID_CONFIG`. A closed plain object whose optional fields are positive safe integers at most their maximum: `maxPending` (default 4 096, maximum 65 536), `maxUnacknowledged` (default 4 096, maximum 65 536), `maxSeen` (default 1 048 576, maximum 16 777 216), `maxStoredBytes` (default 268 435 456, maximum 4 294 967 296). An absent field takes its default; an unknown field, `0`, a negative, non-integer or out-of-bound value REJECTs with `E_SDK_INVALID_CONFIG`. The quotas apply as §8.5 states. |
 | `clock` | no | closed object `{ now, setTimer, clearTimer }` (§8.4). Absent means the built-in `Date.now`, `setTimeout` and `clearTimeout`. |
@@ -134,9 +134,9 @@ Synchronous. Returns a result envelope (§5.1) for every input value, including 
 | `delivery` | no in DIRECT; required in Tor | closed object `{ maxAttempts, deadlineMs, perRelayTimeoutMs, receiptMode }`. Each numeric field is a positive safe integer within the selected profile's `C-DLV` bounds; `receiptMode` is `RECIPIENT_RECEIPT` or `RELAY_ACCEPTANCE_ONLY`. Only DIRECT supplies the numeric defaults for absent fields. In Tor all three numeric fields are explicit; `receiptMode` retains its existing default in both profiles. `Infinity`, `NaN`, `0`, negatives, non-integers and out-of-bound values REJECT. |
 | `transport` | no | closed object `{ profile, socketFactory?, connectTimeoutMs? }` (§4.4). Absent means the historical direct profile with the host `WebSocket` and no factory. `profile` is mandatory when `transport` is present and is exactly `DIRECT` or `TOR_SOCKS5_ONION`; any other value REJECTs with `E_SDK_INVALID_CONFIG` before the factory is read. `socketFactory` is mandatory in the Tor profile and optional in the direct profile. `transport` is admitted by interface 0.5.0 only: a client created with `styx-m3-sdk/0.4.0-experimental` REJECTs a present `transport` with `E_SDK_INVALID_CONFIG`. In the Tor profile the four timing fields `connectTimeoutMs`, `perRelayTimeoutMs`, `maxAttempts` and `deadlineMs` are mandatory and explicit, `publicRelayHosts` MUST be absent, and a syntactically valid relay the profile forbids REJECTs with `E_SDK_PROFILE_VIOLATION`. |
 
-The `publicRelayHosts` host-name rule is: 1–253 characters, at least two labels separated by single dots, no leading or trailing dot; each label has 1–63 characters from lowercase ASCII `a`–`z`, `0`–`9` and `-`, neither starting nor ending with `-`. The last label matches neither `^[0-9]+$` nor `^0x[0-9a-f]*$` (no WHATWG ends-in-a-number IPv4 reading; `0xzz` remains a label). Uppercase, non-ASCII, `%`, `_`, `:` and every other character REJECT; nothing is normalised. Internationalised names use their ASCII `xn--` form.
+The DIRECT-only `publicRelayHosts` host-name rule is: 1–253 characters, at least two labels separated by single dots, no leading or trailing dot; each label has 1–63 characters from lowercase ASCII `a`–`z`, `0`–`9` and `-`, neither starting nor ending with `-`. The last label matches neither `^[0-9]+$` nor `^0x[0-9a-f]*$` (no WHATWG ends-in-a-number IPv4 reading; `0xzz` remains a label). Uppercase, non-ASCII, `%`, `_`, `:` and every other character REJECT; nothing is normalised. Internationalised names use their ASCII `xn--` form.
 
-A remote relay URL requires scheme `wss`, compared case-insensitively (RFC 3986 §3.1), an authority consisting of exactly an RFC 3986 reg-name host whose ASCII-lowercased form equals a `publicRelayHosts` entry byte for byte, an empty path or exactly `/`, and no query or fragment. No userinfo or colon is allowed in that authority: an empty port, explicit `:443` and every other explicit port REJECT; default 443 (RFC 6455) is used. Non-loopback `ws:` and non-loopback IP literals always REJECT. Loopback parsing is unchanged, including its existing path, query and port rules. The lifting is authorized only by the public relays act #317 comments `6316724633` and `6316738209`, adopted by current scope replacement4 #400/6426737491 and M3-PUBLIC-RELAYS #522 approval #400/6489853937; it is not a DNS, TLS or deployment assurance.
+In DIRECT only, a remote relay URL requires scheme `wss`, compared case-insensitively (RFC 3986 §3.1), an authority consisting of exactly an RFC 3986 reg-name host whose ASCII-lowercased form equals a `publicRelayHosts` entry byte for byte, an empty path or exactly `/`, and no query or fragment. No userinfo or colon is allowed in that authority: an empty port, explicit `:443` and every other explicit port REJECT; default 443 (RFC 6455) is used. Non-loopback `ws:` and non-loopback IP literals always REJECT. Loopback parsing is unchanged, including its existing path, query and port rules. The lifting is authorized only by the public relays act #317 comments `6316724633` and `6316738209`, adopted by current scope replacement4 #400/6426737491 and M3-PUBLIC-RELAYS #522 approval #400/6489853937; it is not a DNS, TLS or deployment assurance.
 
 **Configuration validation precedence.** Validation is total and precedes entropy acquisition,
 port calls, timers and networking. A non-plain input is `E_SDK_INVALID_CONFIG`; for a plain object,
@@ -153,13 +153,32 @@ After those checks, a forbidden destination or that present Tor allowlist key is
 profile violation. Internal creation faults, including unavailable secure entropy or cancellation
 globals, return `E_SDK_INVALID_CONFIG` (§5.3). No partially constructed client is ever returned.
 
+**URL refusal classification.** After the version and other malformed-configuration checks above,
+the following exact classes apply. The generic terms “malformed” and “forbidden” do not override
+this table. In 0.4.0 every URL outside the DIRECT admission rule returns `E_SDK_INVALID_CONFIG`.
+In 0.5.0 (including DIRECT selected by absent `transport`):
+
+| Profile / URL class | Creation result |
+|---|---|
+| Either: URL parsing failure, scheme other than `ws`/`wss`, userinfo or fragment | `E_SDK_INVALID_CONFIG` |
+| DIRECT remote hostname: disallowed path or query under §4.1 | `E_SDK_INVALID_CONFIG` |
+| DIRECT: otherwise syntactically valid non-loopback `ws`, non-loopback IP literal, hostname absent from the allowlist, or any explicit port on a remote hostname | `E_SDK_PROFILE_VIOLATION` |
+| DIRECT: host satisfying §4.6's onion-suffix refusal | `E_SDK_PROFILE_VIOLATION` |
+| Tor: non-lowercase or unsupported scheme, path (including a trailing slash), query, empty/zero-padded/out-of-range explicit port, or failed `.onion` encoding/version/checksum rule | `E_SDK_INVALID_CONFIG` |
+| Tor: otherwise syntactically valid loopback, IP literal or non-onion DNS destination | `E_SDK_PROFILE_VIOLATION` |
+
+DIRECT loopback retains its existing admitted path/query/port forms. A Tor `publicRelayHosts` key,
+regardless of value, is a profile violation after malformed checks. Multiple failures follow the
+stated precedence: a malformed class wins over a simultaneous destination/profile violation.
+Every other malformed relay value outside these admission rules is `E_SDK_INVALID_CONFIG`.
+
 ### 4.2 Client methods
 
 Every method below is asynchronous and **always resolves** to a result envelope (§5.1); it never rejects and never throws, including for invalid arguments, port failures and internal faults. Every argument object is closed; unknown fields REJECT with `E_SDK_INVALID_ARGUMENT`.
 
 | Method | Allowed client state | Success `value` | Effect |
 | --- | --- | --- | --- |
-| `start()` | `CREATED` | `{ clientState: 'RUNNING', connectedRelays }` | Checks that storage is empty, connects and subscribes as `C-DLV` §5 specifies. The connection phase lasts one `perRelayTimeoutMs` on the configured clock with a same-delay host backstop; port calls and failed-start cleanup are bounded separately by `C-DLV` §3 and §5.5. `connectedRelays` is the immutable count at phase end. One or more connected relays means success. With zero, a 0.5.0 factory client returns `E_SDK_TRANSPORT_UNAVAILABLE` only when every initial endpoint result is transport-class; a mixed, unknown or still-connecting result gives `E_SDK_NO_RELAY_AVAILABLE` (§5.5). Without a factory, zero connections retains the historical code. With `ports.receiveState`, after `getPublicKey()` and before relay connection, `start()` calls `load` once and runs §8.5 recovery; failed/malformed load or paused/frozen recovery is `E_SDK_RECEIVE_STATE_FAILED`, an incompatible snapshot is `E_SDK_RECEIVE_STATE_INCOMPATIBLE`, and an out-of-set value is `E_SDK_UNKNOWN_CODE`; nothing is reset or deleted. In 0.5.0 Tor, managed containment is checked after the client-state check and again after untrusted recovery, before relay set/catch-up and before recording start success, returning `E_SDK_SESSION_FAILED` with zero factory/socket/REQ calls and a readable archive. This adds no such start code to 0.4.0 or 0.5.0 DIRECT. Every failed start in `CREATED` leaves no retained connection, subscription, timer or cached key after the profile's cleanup; a later start begins from scratch. |
+| `start()` | `CREATED` | `{ clientState: 'RUNNING', connectedRelays }` | Checks that storage is empty, connects and subscribes as `C-DLV` §5 specifies. The connection phase lasts one `perRelayTimeoutMs` on the configured clock with a same-delay host backstop; port calls and failed-start cleanup are bounded separately by `C-DLV` §3 and §5.5. `connectedRelays` is the immutable count at phase end. One or more connected relays means success. With zero, a 0.5.0 factory client returns `E_SDK_TRANSPORT_UNAVAILABLE` only when every initial endpoint result is transport-class; a mixed, unknown or still-connecting result gives `E_SDK_NO_RELAY_AVAILABLE` (§5.5). Without a factory, zero connections retains the historical code. With `ports.receiveState`, after `getPublicKey()` and before relay connection, `start()` calls `load` once and runs §8.5 recovery; failed/malformed load or paused/frozen recovery is `E_SDK_RECEIVE_STATE_FAILED`, an incompatible snapshot is `E_SDK_RECEIVE_STATE_INCOMPATIBLE`, and an out-of-set value is `E_SDK_UNKNOWN_CODE`; nothing is reset or deleted. In 0.5.0 Tor, managed containment is checked after the client-state check and again after untrusted recovery, before relay set/catch-up and before recording start success, returning `E_SDK_SESSION_FAILED` and preserving a readable archive. If containment is already present before relay-set/catch-up preparation, total factory/socket/REQ calls are zero; if detected later during the initial phase or before success, no new factory/socket/REQ call occurs after detection and existing resources follow bounded failed-start cleanup. Earlier active calls are not retrospectively counted as zero. This adds no such start code to 0.4.0 or 0.5.0 DIRECT. Every failed start in `CREATED` leaves no retained connection, subscription, timer or cached key after the profile's cleanup; a later start begins from scratch. |
 | `send({ recipient, payload })` | `RUNNING` | `{ deliveryId, state: 'QUEUED' }` | Validates, seals `payload` through the session port, stores one outbound item through the storage port, and schedules delivery. Returns before any network attempt completes. |
 | `getDelivery({ deliveryId })` | `RUNNING`, `STOPPED` | a delivery snapshot (§6.2) | Read-only. Unknown id returns `E_SDK_UNKNOWN_DELIVERY`. |
 | `cancel({ deliveryId })` | `RUNNING` | `{ deliveryId, state: 'CANCELLED' }` | Moves a non-terminal item to `CANCELLED` and stops further attempts. A publication already handed to a relay is not recalled. A terminal item returns `E_SDK_DELIVERY_TERMINAL` and is unchanged. |
@@ -310,7 +329,14 @@ exposed.
 `DELIVERY` or `INVITE`; the encoding is RFC 4648 base64url without padding. The credential is
 therefore stable across reconnections of one instance and different for every identity, endpoint,
 purpose and instance, and cannot be recomputed from public data alone; it does not protect against
-correlation performed by other means. In the direct profile `context.isolationKey` is the configured relay string itself, unchanged, and no
+correlation performed by other means. In `TOR_SOCKS5_ONION`, each upstream socket/stream, pool and adapter-owned connection
+is bound to the identity and the effective credential that created it. The adapter MUST NOT reuse,
+multiplex or share that upstream between distinct SDK identities, even for the same endpoint, or
+replace its credential in place. A different identity requires a separately created upstream with
+its own bound credential; reconnection preserves the same binding, and retirement/replacement
+follows §4.4's bounded cleanup without reusing or rebinding the old upstream. This is an
+application-resource rule, not a promise about Tor's
+physical circuit choices. In the direct profile `context.isolationKey` is the configured relay string itself, unchanged, and no
 credential is derived: the field exists because the frozen context of §4.4 has exactly five members in
 both profiles, and a direct-profile factory receives the configured string there.
 
@@ -439,12 +465,26 @@ When a method other than `shutdown()` fails, it makes no change visible to the c
 - **Inside the SDK.** A code, state or outcome produced by a lane component or a port that is not a member of the closed sets here is never forwarded as is. In a result of a client method of §4.2 it becomes `{ ok: false, code: 'E_SDK_UNKNOWN_CODE' }`; `createStyxClient` calls no port or lane component, and any internal fault there returns `E_SDK_INVALID_CONFIG`, never success. For a non-terminal outbound item it moves the item to `FAILED_NOT_ACCEPTED` (if no relay acceptance was recorded) or, in `RECIPIENT_RECEIPT` mode after a relay acceptance was recorded, to `FAILED_NO_RECEIPT`, with `lastCode: 'E_SDK_UNKNOWN_CODE'`, and stops further attempts. A terminal item, including `RELAY_ACCEPTED` in `RELAY_ACCEPTANCE_ONLY` mode (where relay acceptance is itself terminal), is never changed by an unknown value. It never yields `ok: true`, a success state or a success event; the only success that can coexist with an unknown value is the unconditional `shutdown()` result, which reports the affected item as `LOST_ON_SHUTDOWN`, never as delivered.
 - **In consumers.** A consumer MUST treat as failure any envelope whose `ok` is not exactly the boolean `true`, any `code` for which `isKnownResultCode` is `false`, any delivery state not in §6 and any event kind not in §7. A consumer MUST NOT infer success, acceptance or receipt from an unknown value.
 - Unknown is never mapped to a weaker failure, retried as success, or ignored.
-- **Versioned lookup.** A 0.4.0 client retains the historical stricter lookup in its outbound queue
-  and legacy inbound path: their own closed `code` slots use the 0.3.1 set, so the five codes added
-  in 0.4.0 read there as `E_SDK_UNKNOWN_CODE`. Every other 0.4.0 lookup uses its 27-code set.
-  Every 0.5.0 closed-slot lookup, including client, invitations, outbox, receipts and acknowledge,
-  uses the client's 29-code set, never the predicate's one-argument default. A known code is still
-  subject to that method's narrower permitted set (§5.4); this adds no method result or event field.
+- **Versioned lookup, by slot and operation.** Define the historical 0.3.1 result-code set as the
+  0.4.0 `resultCodesByVersion` set minus exactly `E_SDK_RECEIVE_STATE_FAILED`,
+  `E_SDK_RECEIVE_STATE_INCOMPATIBLE`, `E_SDK_RECEIVE_STATE_CONFLICT`,
+  `E_SDK_RECEIVE_STATE_CAPACITY` and `E_SDK_UNKNOWN_MESSAGE`. This is the unchanged 22-code
+  local set, not the public one-argument predicate. The following table is authoritative:
+
+  | Client version / operation and slot | Accepted code set |
+  |---|---|
+  | 0.4.0 outbox and legacy inbound closed `code` slots | Historical 0.3.1 set only |
+  | 0.4.0 `storage.list()` record `lastCode`, before shape/emptiness checks | `null` or historical 0.3.1 set only |
+  | Other 0.4.0 code lookup (client, invitation, durable receive/acknowledge) | 0.4.0 27-code set |
+  | 0.5.0 closed `code` slots, including client, invitation, outbox, receipts and acknowledge | Client's 0.5.0 29-code set |
+  | 0.5.0 `storage.list()` record `lastCode`, before shape/emptiness checks | `null` or client's 0.5.0 29-code set |
+  | Operational delivery decision/snapshot `lastCode`, either version | Only that version's narrower `C-DLV.lastCodesByVersion` set, including `null` |
+
+  A known lookup value is still subject to the narrower method/operation set; do not widen an
+  emitted result or decision merely because a value is readable from storage. In particular a
+  0.4.0 store record carrying `E_SDK_UNKNOWN_MESSAGE` returns `E_SDK_UNKNOWN_CODE` before the
+  nonempty-store rule, not `E_SDK_STORAGE_NOT_EMPTY`. No 0.5.0 lookup uses the predicate's
+  one-argument default. This changes no historical method result or event field.
 
 ### 5.4 Method → code table
 
@@ -666,14 +706,22 @@ The scope literal is `styx-m3-delivery/4741/wire-0.3.0`; the only snapshot schem
 | `commit({ operationId, revision, eventId, ticket, result })` | `result` = `{ type: 'application', sender, payload, receiptDue }` or `{ type: 'rejected' }` | `{ revision, storedBytes }` |
 | `ack({ operationId, revision, eventId })` | id of a `READY` entry | `{ revision, storedBytes }` |
 | `receiptDone({ operationId, revision, eventId })` | id of a receipt obligation | `{ revision, storedBytes }` |
-| `commitCursor({ operationId, revision, relay, generation, syncedUntil })` | exact `config.relays` string, pool number of `C-DLV` §5.4, whole seconds | `{ revision, storedBytes }` |
+| `commitCursor({ operationId, revision, relay, generation, syncedUntil })` | DIRECT: exact `config.relays` string; Tor: canonical endpoint identity of §4.6; pool number of `C-DLV` §5.4, whole seconds | `{ revision, storedBytes }` |
 | `resolve({ operationId })` | the `operationId` of an earlier `commit` whose result is uncertain | `{ status: 'committed', revision, storedBytes, result }` or `{ status: 'aborted', revision, storedBytes? }` |
 
 A method may instead return a closed `{ code }`: `load` with `E_SDK_RECEIVE_STATE_FAILED` or `E_SDK_RECEIVE_STATE_INCOMPATIBLE`; `stage`, `ack`, `receiptDone` and `commitCursor` with `E_SDK_RECEIVE_STATE_FAILED` or `E_SDK_RECEIVE_STATE_CONFLICT`; `commit` with those two or `E_SDK_RECEIVE_STATE_CAPACITY`; `resolve` with `E_SDK_RECEIVE_STATE_FAILED`. Every `revision` and `storedBytes` is a non-negative safe integer; the SDK adopts those of each success. A write return that is neither its success shape nor one of its codes (a throw, rejection, timeout, malformed value or another code) is an uncertain result: the write may or may not have taken effect. A value outside a closed set of this document in a closed slot is `E_SDK_UNKNOWN_CODE` (§5.3).
 
 Port semantics (caller requirements): `load` is called once in each `start()`, before any relay connection; before it returns, the caller restores its MLS checkpoint and peer bindings. It returns `E_SDK_RECEIVE_STATE_INCOMPATIBLE` for another identity, scope or unknown schema, or a snapshot it finds semantically inconsistent (for example a peer binding whose session cannot be loaded). A missing snapshot is a valid empty state (`revision` 0, empty arrays) only if the caller says so explicitly. `stage` makes a durable `PENDING` entry keyed by event id, idempotent per id. `commit` makes durable, atomically as one unit, the session state bound to `ticket` (including any peer-binding change the caller made under the candidate), the entry's new state (`READY` for an application result, `REJECTED` otherwise), its receipt obligation and the seen mark; `E_SDK_RECEIVE_STATE_CAPACITY` guarantees that nothing was written. `ack` atomically removes the payload from the active state and from every later `load`, keeps the seen mark and adds the id to `acknowledged`. `receiptDone` removes the receipt obligation. `commitCursor` records a cursor that has passed the complete barrier of `C-DLV` §5.4; it may be lower than the stored value only in the clock-skew case. `resolve` is read-only and repeatable and answers only for the named `commit`: `committed` carries exactly that commit's closed `result`, `aborted` is returned only when that commit can no longer take effect, and the caller retains the resolution at least until the next successful `load`. A write against a revision other than the current one returns `E_SDK_RECEIVE_STATE_CONFLICT`. One client owns one receive state; a second writer is unsupported. `storedBytes` is the logical size of the active durable receive state (pending ciphertext, ready payloads, receipt, seen and acknowledged records, cursors, MLS checkpoint and peer-binding data), not a physical file or journal size.
 
-Snapshot records are closed plain objects with own data properties, in genuine arrays: `pending` `{ eventId, sender, ciphertext, receiptRequested }` in stage order; `ready` `{ eventId, sender, payload, receiptDue }` in commit order; `receiptsDue` `{ eventId, sender }`; `cursors` `{ relay, syncedUntil }`; `seen`, the ids of every durable kind-4741 entry in any state (`PENDING`, `READY`, acknowledged, `REJECTED`); `acknowledged`, the ids of acknowledged application results only. The SDK checks: `schema`, `identity` and `scope` exactly (else `E_SDK_RECEIVE_STATE_INCOMPATIBLE`); `seen` holds distinct 64-hex ids; `pending`, `ready` and `acknowledged` are disjoint subsets of `seen` without repetition; senders are 64-hex; `ciphertext` is a non-empty and `payload` any `Uint8Array`; flags are booleans; each `receiptsDue` entry names either a `READY` entry with `receiptDue` true and the same sender, or an acknowledged id; `cursors` relay strings are distinct and `syncedUntil` is a non-negative safe integer. Any other violation is `E_SDK_RECEIVE_STATE_FAILED`. A cursor of a relay no longer in `config.relays` is ignored; a new relay starts without one.
+Snapshot records are closed plain objects with own data properties, in genuine arrays: `pending` `{ eventId, sender, ciphertext, receiptRequested }` in stage order; `ready` `{ eventId, sender, payload, receiptDue }` in commit order; `receiptsDue` `{ eventId, sender }`; `cursors` `{ relay, syncedUntil }`; `seen`, the ids of every durable kind-4741 entry in any state (`PENDING`, `READY`, acknowledged, `REJECTED`); `acknowledged`, the ids of acknowledged application results only. The SDK checks: `schema`, `identity` and `scope` exactly (else `E_SDK_RECEIVE_STATE_INCOMPATIBLE`); `seen` holds distinct 64-hex ids; `pending`, `ready` and `acknowledged` are disjoint subsets of `seen` without repetition; senders are 64-hex; `ciphertext` is a non-empty and `payload` any `Uint8Array`; flags are booleans; each `receiptsDue` entry names either a `READY` entry with `receiptDue` true and the same sender, or an acknowledged id; `cursors` relay strings are distinct and `syncedUntil` is a non-negative safe integer. Any other violation is `E_SDK_RECEIVE_STATE_FAILED`. A cursor is matched by profile: DIRECT compares its `relay` byte-for-byte with the configured
+string; Tor compares its canonical `relay` against the canonical endpoint identities obtained from
+`config.relays` by §4.6. Tor writes only that canonical identity in `commitCursor` and the snapshot,
+and rejects a noncanonical Tor cursor string as `E_SDK_RECEIVE_STATE_FAILED`; it does not introduce
+an alternative stored key. A canonical cursor absent from the current canonical endpoint set is
+ignored. Thus omitted versus explicit default port in successive Tor configurations preserves the
+same stored key and cursor; DIRECT string behavior is unchanged. A genuinely new relay has no cursor.
+This changes no public event field: `RECEIVE_STATE_CLOCK_SKEW.relay` remains the exact current
+configured string of §7, in both profiles; the stored-key identity is not substituted in that event.
 
 Quotas (`config.receive`, §4.1) count the entries returned by `load` plus later writes. New admission stops while `PENDING` entries reach `maxPending`, `READY` entries reach `maxUnacknowledged`, `seen` reaches `maxSeen`, the latest adopted `storedBytes` reaches `maxStoredBytes`, or after a `commit` refused for capacity until the next successful `commit` or `ack`. The write that crosses a limit completes; nothing is deleted; `RECEIVE_STATE_CAPACITY` is emitted once per crossing and again only after the state has dropped below every limit. Reaching `maxSeen` is persistent saturation: no caller compaction may drop tombstones still required.
 
@@ -698,7 +746,7 @@ This section is the upper bound for every lane module under `styx-js/src/sdk/**`
 | `@noble/hashes/sha3` (additional subpath of the same declared runtime dependency) | `sha3_256` | `src/sdk`, `test/sdk` | onion v3 checksum of §4.6 |
 | `@noble/curves/secp256k1` (declared runtime dependency) | `schnorr` | `src/sdk` for `schnorr.verify` only; `test/sdk` also for key generation and signing inside test identity ports | inbound signature check; test keys |
 | `@jest/globals` (declared development dependency) | `describe`, `test`, `it`, `expect`, `beforeAll`, `beforeEach`, `afterAll`, `afterEach`, `jest` | `test/sdk` only | test runner |
-| `ws` (existing development dependency until the future optional-peer move below) | `WebSocket`, `WebSocketServer` | `test/sdk` only | loopback relays started inside the test and a `WebSocket` implementation for Node |
+| `ws` (existing development dependency, retained alongside the future optional peer) | `WebSocket`, `WebSocketServer` | `test/sdk` only | loopback relays started inside the test and a `WebSocket` implementation for Node |
 | Node built-ins `node:assert`, `node:events`, `node:net`, `node:http`, `node:timers`, `node:timers/promises`, `node:crypto` | any | `test/sdk` only | test harness |
 | `styx-js/src/transport/tor/**` (the public `./tor` subpath) | `createTorSocketFactory` | the `./tor` subpath's own files and `test/sdk` | the Tor SOCKS5 socket factory of §4.4; imported by no module under `styx-js/src/sdk/**` |
 | `ws` (declared optional peer dependency, exact version fixed below) | `WebSocket` | `styx-js/src/transport/tor/**` and `test/sdk` | RFC 6455 framing; without the installed peer adapter construction throws `E_TOR_DEPENDENCY_MISSING` at §9.2, while import succeeds |
@@ -742,6 +790,10 @@ Rules:
   `.`, `./crypto`, `./ledger`, `./transport` and `./storage`. The `./tor` support floor
   `>=20.0.0` is a selected support/qualification policy, not a technical consequence of `node:net`
   or `ws` (the pinned peer declares Node `>=10.0.0`). The core floor remains `>=18.0.0`.
+  The exact `ws@8.21.0` peer is selected as a reproducible qualification target at the lower
+  endpoint of the base manifest's already declared `^8.21.0` development dependency. Pinning
+  removes semver drift from adapter construction and the with/without-peer installation proof;
+  it does not assert that this is a latest, audited or already-qualified version.
 - Two installation checks are required of the implementation package, both from a private local
   tarball and never from a registry publication: one clean install with the peer present, which must
   reach the covered client through `./sdk` and the factory through `./tor`; and one clean install without
@@ -749,7 +801,7 @@ Rules:
   constructor fails synchronously with `E_TOR_DEPENDENCY_MISSING` (§9.2), with no global WebSocket
   fallback. No browser bundle of the adapter is produced or exported.
 - Test files may import test files in their own card's allowlist. No shared test-helper file exists outside a card's allowlist.
-- No new runtime or development dependency, vendored WASM change, cryptographic dependency pin change or ciphersuite change is allowed. The `@noble/hashes/hmac` and `@noble/hashes/sha3` rows add subpaths of an already declared runtime dependency. This document changes no manifest. The separately authorized adapter implementation adds both subpaths above, moves `ws` out of `devDependencies` into `peerDependencies` as exactly `"ws": "8.21.0"`, and sets `peerDependenciesMeta` to include exactly `"ws": { "optional": true }` for that peer. The lockfile records those changes without unrelated updates. The core `engines.node` stays `>=18.0.0`; the adapter support floor must be confirmed by future qualification and changed only by a new act if it cannot be confirmed.
+- No new runtime or development dependency, vendored WASM change, cryptographic dependency pin change or ciphersuite change is allowed. The `@noble/hashes/hmac` and `@noble/hashes/sha3` rows add subpaths of an already declared runtime dependency. This document changes no manifest. The separately authorized adapter implementation adds both subpaths above, retains the existing `ws` development dependency and additionally declares `peerDependencies` as exactly `"ws": "8.21.0"`, and sets `peerDependenciesMeta` to include exactly `"ws": { "optional": true }` for that peer. The lockfile records those changes without unrelated updates. The core `engines.node` stays `>=18.0.0`; the adapter support floor must be confirmed by future qualification and changed only by a new act if it cannot be confirmed.
 - Lane tests connect only to loopback relays they start inside the test; preview and examples stay loopback-only. A non-loopback relay test string, using an RFC 6761 `.test` or `.invalid` host or a non-loopback IP literal, may appear only when assembled at run time from its parts and is never connected to. No module under `styx-js/src/sdk/**` contains a relay URL literal, relay host name, default list or fallback relay; callers alone supply hosts and endpoints under §4.1.
 
 ### 9.1 Closed reachable import inventory
@@ -828,6 +880,15 @@ never later at first socket use. Other internal construction faults map to `E_SD
 Both success and failure perform zero DNS lookups, socket opens or network requests. There is no
 global constructor fallback. This does not change `createStyxClient` or its never-throw envelope.
 
+**Socket-call input refusal.** The reference adapter's returned `createSocket` first requires the
+canonical onion endpoint identity of §4.6 in both `url` and the identical `context.relayUrl`, the
+frozen exact context of §4.4, and an `isolationKey` of exactly 43 ASCII base64url characters with
+no padding. Any violation, including use with DIRECT inputs, synchronously throws an `Error` with
+fixed input-free text and own read-only `code: E_SDK_INVALID_CONFIG`, before allocating a socket,
+performing DNS/I/O or invoking a callback. This is §4.4's structural factory refusal, not a new
+SDK result or transport cause; its aggregation remains §5.5. Valid calls still obey no-event-before-
+return and every ownership/cleanup requirement. Constructor success does not waive per-call checks.
+
 ## 10. Non-claims and gates
 
 The SDK is experimental, internal to the repository, not audited, not a product and not authorized for sensitive use. Third-party relays see public keys, the `p`, `e`, `v`, `n` and `r` tags, timing and sizes; in DIRECT they also see the client network address, and they may store, refuse or drop events. A listed host may resolve to any address, including private or loopback; no DNS policy or TLS pinning is provided, and host WebSocket TLS validation is not attested. It claims no exactly-once delivery, ordering, cross-restart reliability, durable persistence, payload confidentiality beyond the injected session port, identity hiding, unlinkability, padding, timing protection, onion routing or metadata protection. With `ports.receiveState`, the conditional durable-receive exception of §2 bound 2 and §8.5 is the only cross-restart claim; it rests on caller semantics the SDK cannot verify, and it claims no completeness, no global ordering and no exactly-once application effect. Relay acceptance and recipient receipt are distinct, and neither proves that a person read a message.
@@ -858,19 +919,48 @@ not eliminate timing correlation or observation of both ends. The onion-only no-
 condition depends on every instance prerequisite of §4.5, including absence of applicable address
 mappings. None of these properties is established by this documentation change.
 
-The metadata that remains visible is declared field by field, with its observer, purpose, lifetime,
-rotation, cardinality, correlation and mitigation, by the separate documentation this interface
-requires: the delivery events with their author key, recipient `#p`, kinds 4741/4742, client
-`created_at`, sizes, counts, `v`, `n` and conditional `r`; the pairing events, including the KeyPackage publisher and the invitee
-key and public KeyPackage `expiration`, whose wrap protections belong to the injected port and not to the transport; the receipt's link
-to the received event; the subscription identifier and the full filter each relay sees in its own
-request (including `since` when present), which is not the whole configured relay set known to the client, together with the correlation a relay can
-perform by comparing its own observations; the invitation path shares one subscription identifier
-across relays, so relays comparing their observations can correlate an invitation across them, while
-the delivery path uses a per-pool identifier variant; the group and epoch inferable from events, tags and
-session headers; and timing, cadence, sizes, identity reuse, a compromised device or web origin, and
-an authorised participant disclosing content. Nothing here attributes any of those protections to
-Tor, and the local resolver is reached for no configured onion name.
+The following is the field-by-field disclosure matrix owned by this section. It describes visibility,
+not an additional wire field or a changed protocol. Here **relay** means the recipient relay and its
+hosting operator; an application endpoint/participant can also retain everything it receives.
+**Event lifetime** means the immutable signed structure: relay, participant and backup retention is
+unbounded by this SDK, including after an advertised expiration or local deletion. **Rotation** says
+what changes the field, not a promise that changes prevent correlation. The later user-facing
+documentation must preserve this matrix and its limits rather than replace them with a generic
+transport claim. No row attributes a mitigation to Tor except the separately qualified, bounded
+network-address property above. Every relay sees the full filter in its own REQ, not the entire
+configured relay set known to the client; comparing relays may correlate their own observations.
+
+| Field / observation | Observer | Purpose | Lifetime / retention | Rotation | Cardinality / scope | Correlation | Mitigation / residual limit |
+|---|---|---|---|---|---|---|---|
+| Delivery/receipt author `pubkey` | Relay, recipients and holders of the event | Signed event author | Event lifetime; identity reuse can span events | Controlled by injected identity port; no automatic SDK rotation | One author per event; one identity may author many | Equality joins publications, receipts and later sessions | Tor does not hide it; identity policy belongs to caller |
+| Recipient `p` / subscription `#p` | Relay and event/filter holders | Route/filter recipient | Event lifetime or REQ observation; relay can retain either | Changes when addressed recipient changes, not on Tor reconnect | Recipient target per message/receipt; filter can select targets | Joins sender/recipient relationships and subscription interests | No transport mitigation for the tag or filter |
+| Delivery/receipt `kind` 4741/4742 | Relay and event holders | Distinguish message from receipt | Event lifetime | Fixed by event role, not rotating | One kind per event; repeated across all events of that role | Reveals traffic role and receipt patterns | No padding or role hiding supplied |
+| Delivery/receipt `created_at` | Relay and event holders | Client-generated event timestamp | Event lifetime | Recomputed from caller clock when a structure is built; not relay time | One timestamp per event; several can be equal | Supports timing, ordering and cross-relay comparisons | No timestamp rounding beyond specified seconds, delay or anti-correlation claim |
+| Serialized event/content size | Relay; local/network observers see traffic sizes with transport overhead | Carry payload or empty receipt content | Event observation; retained copies remain measurable | Changes with structure/payload; identical copies stay equal | Per frame/event, aggregatable by connection and identity | Size matching and content-class inference | No SDK padding or size-hiding claim; payload protection is injected-port property |
+| Event/frame counts | Relay, local/network observers, participants | Traffic volume observable from operation | Observation interval and any retained logs | No rotation; new traffic extends counts | Per connection/identity/interval and aggregate | Activity, retries, fan-out and receipt-pattern correlation | No cover traffic, rate-hiding or relay-retention control |
+| `v` tag | Relay and event holders | Wire-version discrimination | Event lifetime | Changes only under separately authorized wire evolution | One version tag per covered message/receipt; shared by many | Protocol/client-population fingerprint | Interface-version selection does not conceal or change the wire tag |
+| `n` tag | Relay and event holders | Nonce in signed message/receipt structure | Event lifetime | Fresh random value when a new event structure is built; not per copy of that event | One nonce per structure; retransmitted copies may repeat it | Equality links identical structures; a fresh value hides no author/timing relation | No unlinkability claim; no nonce or wire change introduced here |
+| Conditional message `r` | Relay and event holders | Request a recipient receipt | Event lifetime | Present for the specified receipt mode, absent otherwise | At most the specified flag in a covered message | Discloses requested receipt behavior | Receipt mode is not hidden by transport |
+| Receipt `e` | Relay and event holders | Reference the received event | Event lifetime | Set to the acknowledged event, not randomized | One linked event per receipt; many observations can share a target | Directly joins receipt to received event | Receipt proves neither reading nor recipient-device persistence |
+| Event `id` and `sig` | Relay and event holders | Signed-structure identifier and signature | Event lifetime | A changed structure has its own identifier/signature; exact copies preserve them | Per signed event | Identical-event matching across relays and repetitions | Transport does not remove identifiers or alter signature policy |
+| KeyPackage `kind` 4743 and publisher `pubkey` | Relay and event/filter holders | Publish/select signed pairing material, including a remote selected author | Event lifetime; local expiry does not erase relay copies | Publisher governed by identity port; packages follow invitation lifecycle | Signed packages per publisher; fetch selects candidates | Joins invitation interest and publisher activity | Public signed event; payload/session protections are not Tor properties |
+| KeyPackage `expiration` | Relay and event holders | Advertise package acceptance lifetime | Event lifetime even after the advertised expiry | Set for each published package | Specified expiration tag per package | Reveals validity window and approximate activity | Validation enforces acceptance rules, not deletion or metadata hiding |
+| Invitation outer `kind` 1059, wrapper `pubkey`, recipient `p` | Relay and outer-event holders | Deliver wrapped Welcome to invitee | Event lifetime | Wrapping identity/contents supplied by injected gift-wrap port; SDK attests no concealment or rotation | Outer event and recipient target for each invitation publication | Recipient, size and timing still link activity; repeated outer structures match | Any protection of inner author/Welcome belongs to the injected port, never Tor |
+| Inner Welcome/rumor author, peer and session data | Injected wrapping port and authorized unwrapping participant; others only to the extent exposed by that port | Establish/validate intended peer and session | Caller/participant state and retained copies, not bounded by transport | Controlled by invitation/session ports | Per candidate and accepted invitation/session | Port or participant can correlate pairing and subsequent activity | No SDK confidentiality assurance for injected wrapping; peer validation is not metadata concealment |
+| Delivery subscription identifier | Relay and request holders | Associate REQ, EVENT, EOSE and CLOSE | Active subscription; retained observations can outlive it | Delivery uses a per-pool identifier variant | Identifier per active pool subscription | Joins frames in one pool; other visible fields still permit cross-relay matching | Per-pool variation is not unlinkability |
+| Invitation subscription identifier | Each selected relay and colluding observers | Associate invitation fetch/accept frames | Active invitation request; logs can retain it | Invitation operation supplies the identifier; shared across its relays | One shared identifier for that invitation request across relays | Equal identifier directly correlates an invitation between comparing relays | Explicit cross-relay correlation remains; Tor does not hide it |
+| Filter `authors` when present | Relay receiving the REQ, caller | Select the specified KeyPackage publisher, including a remote author | Request observation and retained logs | Selected by invitation operation; not concealed by reconnect | Requested author list in that relay's filter, not a configured relay-set list | Joins pairing interest to the named publisher | No author-interest hiding; comparing relays may join their observations |
+| Filter `kinds` | Relay receiving the REQ, caller | Select event roles for delivery, receipt or pairing | Request observation and retained logs | Fixed by operation type, not Tor reconnection | Kind list required by that operation in that relay's REQ | Reveals requested traffic roles and subscription purpose | No role hiding; each relay sees its own complete filter |
+| Filter `#p` when present | Relay receiving the REQ, caller | Select traffic addressed to the specified recipient | Request observation and retained logs | Follows selected recipient/identity, not Tor reconnection | Recipient list in that relay's filter | Joins recipient identity, published `p` tags and requests | No recipient-interest hiding; filter is not the entire configured relay set |
+| Filter `since` when present | Relay receiving the REQ, caller | Limit replay using receive cursor | Request observation; logs/copies may retain it | Updated under cursor rules; may be absent | Optional value per request | Reveals replay horizon, possible offline interval and repeated client interest | Cursor correctness is not a privacy mitigation; no transport concealment |
+| Group/epoch information exposed or inferable from events, tags or session headers | Event holders/participants and relay to the extent visible or inferable | Session/group progression | Retained event and session history | Changes under injected session protocol, not Tor reconnection | Per visible header/session event; may join multiple publications | Group membership/activity and epoch progression may be inferred | No group/epoch-hiding assurance; do not infer confidentiality from opaque content alone |
+| Arrival timing, cadence, reconnects and simultaneous publications | Relays and local/network observers; observers comparing ends | Observable transport behavior | Observation period and retained logs | Each operation adds observations; reconnect is no reset of history | Per stream and interval; aggregates across streams | Timing/size/volume and cross-end correlation | No anti-correlation, latency or cover-traffic promise |
+| Reused identity across operations | Relays, counterparties and observers with those public identifiers | Application continuity | Identity lifetime plus retained history | Caller-controlled; Tor credential rotation does not rotate identity | Many deliveries/invitations/receipts per identity | Joins sessions and interaction graph | Separate upstream binding in §4.5 limits resource sharing, not public-key correlation |
+| Device/web-origin compromise | Compromised endpoint/origin and its operator | Outside covered transport boundary | As long as access/copies persist | No SDK rotation can revoke copied application data | Potentially all accessible identity, state, content and metadata | Complete local histories may be joined | Endpoint/origin security is a caller prerequisite, not Tor protection |
+| Authorized participant disclosure | Participant and whoever receives its disclosure | Outside SDK control | Unbounded copies and redistribution | No transport-triggered revocation of existing copies | Any content/metadata available to that participant | Content and identities can be disclosed together | Neither transport nor receipts prevent participant disclosure |
+
+The local resolver is reached for no configured onion name; that narrow future obligation does not
+remove any observation in this matrix. Relay acknowledgement proves no retention or erasure policy.
 
 The following wordings are forbidden as product claims in this repository's public text, in English
 and in Italian: "anonymous", "anonymity", "untraceable", "unidentifiable", "non tracciabile", "non
@@ -896,7 +986,17 @@ Implementation of this interface (`I-SDK`) starts only after every `beforeImplem
 
 Invitation metadata is also public: relays see KeyPackage publishers, the invitee key in `p`, sizes and timing. What the gift wrap hides is wholly a property of the injected port, not an SDK assurance. There is no Marmot compatibility or implicit migration; no service for organizations, deployment or sensitive-use permission follows.
 
-### 10.1 Future measurement campaign obligations
+### 10.1 Future qualification parameters and measurement campaign obligations
+
+**Controlled qualification is distinct from a campaign.** Before any controlled adapter/bench
+qualification executes, its own contract must preregister the exact four `connectTimeoutMs`,
+`perRelayTimeoutMs`, `maxAttempts` and `deadlineMs` values satisfying `C-DLV` §3. They are frozen
+for that execution and recorded in the later outcome report; qualification data must not be used
+to retune formulas/parameters, select a favorable outcome or derive defaults. The later result
+package must verbalize those exact preregistered values and any failed or incomplete gate. These
+are future controlled-qualification and outcome-reporting obligations, not execution or authority
+supplied by this documentation change. The separately authorized statistical campaign below is
+not a replacement for them.
 
 No timing default, percentile, success rate or service level is established by this candidate or
 the negative transport report. A future dedicated campaign requires its own authorization; adapter
@@ -940,6 +1040,14 @@ onion service is promised. These are future verification obligations, not comple
 ## 11. Machine-readable normative record
 
 The JSON below is normative and closed. Prose clarifies but does not widen it. Duplicate keys are invalid.
+
+The keys `resultCodesByVersion`, `createStyxClientCodesByVersion` and `methodsByVersion`
+are authoritative for each selected client version. The unversioned
+`resultCodes`, `createStyxClientCodes` and `methods.*.codes` are only the exact unions
+over the two supported versions, not permission to emit every union member from a 0.4.0 client.
+`sdkInterfaceVersion` remains the historical constant, not an implicit creation version. A validator
+must reject any versioned method/creation code outside that version's own set; an implementation
+result outside its selected version's method/creation list fails conformance even if in the union.
 
 <!-- styx-m3-sdk-interface-json:v1:start -->
 ```json
@@ -1005,7 +1113,7 @@ The JSON below is normative and closed. Prose clarifies but does not widen it. D
       "minItems": 1,
       "maxItems": 16,
       "distinct": true,
-      "absent": "no remote relay",
+      "absent": "DIRECT: no remote relay; Tor: required absence, remote onion endpoints governed only by section 4.6",
       "hostMinLength": 1,
       "hostMaxLength": 253,
       "minLabels": 2,
@@ -1091,7 +1199,7 @@ The JSON below is normative and closed. Prose clarifies but does not widen it. D
         "DIRECT",
         "TOR_SOCKS5_ONION"
       ],
-      "profileViolationCode": "section 4.1 precedence: unsupported version, malformed configuration E_SDK_INVALID_CONFIG, then 0.5.0 E_SDK_PROFILE_VIOLATION for a forbidden destination or any present Tor publicRelayHosts key; DIRECT onion in 0.4.0 remains E_SDK_INVALID_CONFIG",
+      "profileViolationCode": "section 4.1 URL refusal classification table owns every class and precedence: unsupported version, malformed E_SDK_INVALID_CONFIG, then 0.5.0 E_SDK_PROFILE_VIOLATION for forbidden destinations or any present Tor publicRelayHosts key; every rejected 0.4.0 DIRECT URL remains E_SDK_INVALID_CONFIG",
       "socketFactory": {
         "member": "createSocket(url, context)",
         "required": "mandatory in TOR_SOCKS5_ONION, optional in DIRECT",
@@ -1158,6 +1266,7 @@ The JSON below is normative and closed. Prose clarifies but does not widen it. D
         ],
         "isolationCredential": "base64url(HMAC-SHA-256(K, \"styx-tor-isolation/v1\" || 0x00 || identityTag || 0x00 || canonicalRelayUrl || 0x00 || purpose)), RFC 4648 without padding",
         "isolationKeySource": "32 bytes from SDK randomBytes/platform CSPRNG, never injectable backoff random or deliveryId; generated at Tor client creation after validation; any creation fault including entropy failure returns E_SDK_INVALID_CONFIG with no client",
+        "upstreamBinding": "each socket/stream, pool and adapter connection is bound to its creating identity and effective credential; no reuse, multiplexing or sharing across distinct SDK identities; no credential replacement in place; reconnection preserves binding and retirement/replacement follows bounded cleanup without reuse or rebinding; no physical-circuit promise",
         "authenticationFormat": {
           "method": "RFC 1929 username/password 0x02 only",
           "greetingHex": "05 01 02",
@@ -1212,7 +1321,9 @@ The JSON below is normative and closed. Prose clarifies but does not widen it. D
         "distribution": {
           "publicSubpath": "./tor",
           "export": "createTorSocketFactory({ proxyHost, proxyPort })",
-          "peer": "peerDependencies.ws exactly 8.21.0; removed from devDependencies; peerDependenciesMeta.ws.optional true",
+          "peer": "peerDependencies.ws exactly 8.21.0, peerDependenciesMeta.ws.optional true; retain existing devDependencies.ws for WebSocket/WebSocketServer lane tests",
+          "peerVersionRationale": "selected reproducible qualification target at the lower endpoint of the base manifest's existing ^8.21.0 dev dependency; avoids semver drift, not a claim of latest/audited/qualified dependency",
+          "socketCallInputRefusal": "section 9.2: require canonical matching onion url/context and frozen exact context with 43 ASCII base64url isolationKey; structural synchronous fixed E_SDK_INVALID_CONFIG error before socket allocation, DNS/I/O or callback, including DIRECT input",
           "missingDependencyCode": "E_TOR_DEPENDENCY_MISSING",
           "coreEnginesNode": ">=18.0.0 unchanged",
           "torSubpathNode": ">=20.0.0",
@@ -1225,8 +1336,8 @@ The JSON below is normative and closed. Prose clarifies but does not widen it. D
           ],
           "missingDependencyTiming": "import succeeds without peer; factory construction throws typed E_TOR_DEPENDENCY_MISSING after input validation",
           "addedEntryPoints": {
-            "./sdk": "styx-js/src/sdk/index.js",
-            "./tor": "styx-js/src/transport/tor/index.js"
+            "./sdk": "./src/sdk/index.js",
+            "./tor": "./src/transport/tor/index.js"
           },
           "preservedExports": {
             ".": "./src/index.js",
@@ -1528,7 +1639,7 @@ The JSON below is normative and closed. Prose clarifies but does not widen it. D
     "afterAcceptanceMode": "RECIPIENT_RECEIPT",
     "consumer": "treat as failure; never infer success, acceptance or receipt",
     "creationFault": "E_SDK_INVALID_CONFIG including entropy/internal faults, never E_SDK_INTERNAL at creation",
-    "versionedLookup": "0.4.0 retains historical 0.3.1 lookup only in unchanged outbox/legacy inbound closed slots; all 0.5.0 closed-slot checks use client version 29-code set, never one-argument predicate default"
+    "versionedLookup": "section 5.3 slot/operation table: 0.4.0 outbox/legacy inbound code slots use historical 22-code set and storage.list lastCode accepts null or that set before shape/emptiness; other 0.4.0 code lookups use 27; 0.5.0 code slots use client 29-code set and stored lastCode also permits null; emitted delivery lastCode stays in C-DLV.lastCodesByVersion; never use one-argument predicate default for 0.5.0"
   },
   "deliveryStates": {
     "QUEUED": {
@@ -2506,6 +2617,12 @@ The JSON below is normative and closed. Prose clarifies but does not widen it. D
     }
   },
   "futureQualification": {
+    "controlledQualification": {
+      "owner": "section 10.1 controlled qualification paragraph",
+      "preregisteredFields": ["connectTimeoutMs", "perRelayTimeoutMs", "maxAttempts", "deadlineMs"],
+      "rule": "freeze all four exact valid values before controlled qualification; no tuning, formula change, favorable outcome selection or default derivation from its data; subsequent outcome report verbalizes exact values and failed/incomplete gates",
+      "status": "future obligation, not execution or authorization"
+    },
     "measurementCampaign": {
       "owner": "section 10.1",
       "status": "future separately authorized campaign; no defaults or runtime result here",
@@ -2553,6 +2670,7 @@ The JSON below is normative and closed. Prose clarifies but does not widen it. D
     "historicalStartCodesUnchanged",
     "torContainedStartBeforeNetwork",
     "socksRfc1929Only",
+    "noUpstreamSharingBetweenIdentities",
     "adapterConstructionErrors",
     "adapterCleanInstallWithPeer",
     "adapterCleanInstallWithoutPeer",
@@ -2566,7 +2684,7 @@ The JSON below is normative and closed. Prose clarifies but does not widen it. D
 
 A conforming implementation (card `I-SDK`) and its tests demonstrate at least: every code of `resultCodes` is reachable or is shown unreachable by construction for that method; every method returns the envelope and never rejects or throws; unknown codes, states and outcomes from a stubbed component or port fail closed as in §5.3; every delivery state and allowed transition is exercised and no other transition occurs; `shutdown()` reports every non-terminal item as `LOST_ON_SHUTDOWN` and leaves no timer, connection or listener active; a hung relay does not delay the per-relay outcome of another relay; `start()` rejects a non-empty storage port; no secret key material is passed to the SDK; and the static import check of §9 passes for every lane file.
 
-A conforming validator of the record in §11 rejects: an unknown or missing field; a duplicate key; a code, state, outcome, event kind or port method outside the closed lists; a state without `terminal`; a transition from a terminal state; a transition target outside `deliveryStates`; a method code outside `resultCodes`; a method missing from `methods`; and any `outerBounds` value different from the one above. A conforming implementation never returns, from a method, a code outside that method's own `codes` list in the record; such a return is a conformance failure, not merely a validator concern.
+A conforming validator of the record in §11 rejects: an unknown or missing field; a duplicate key; a code, state, outcome, event kind or port method outside the closed lists; a state without `terminal`; a transition from a terminal state; a transition target outside `deliveryStates`; a method code outside `resultCodes`; a method missing from `methods`; and any `outerBounds` value different from the one above. A conforming implementation never returns, from a method, a code outside that selected version's own `methodsByVersion[version][method]` list in the record; such a return is a conformance failure, not merely a validator concern.
 
 M3-INVITE conformance additionally covers every wire refusal and Model B call in #525, all five-or-none port members, nine client members/22 result codes (ten and 27 since interface 0.4.0), old-version rejection, exact accepted indices and newest/tie selection, host-time bounds with faulty clocks, shutdown order with pending delivery and invitation work, and the single real-engine flow with equal exported secrets, seal/open, rejected credential/Welcome and fresh-state retry. The cleartext test identity port proves no confidentiality.
 
@@ -2592,6 +2710,8 @@ Named future checks additionally include `sdkImportClosureExact` and `torRuntime
 (§9.1), `factoryDirectUrlUnchanged`, `torCanonicalUrlContextEqual`,
 `creationFaultInvalidConfig`, `historicalStartCodesUnchanged`, `torContainedStartBeforeNetwork`,
 `socksRfc1929Only` (greeting, selection, ASCII fields, authentication status and refusal of alternatives),
+`noUpstreamSharingBetweenIdentities` (identity/credential binding of sockets, streams and pools,
+including same-endpoint calls, reconnection, retirement and replacement; no rebinding in place),
 `adapterConstructionErrors` (invalid-input precedence, successful import without peer and synchronous
 missing-peer error at construction), `adapterCleanInstallWithPeer`, `adapterCleanInstallWithoutPeer`
 and `adapterBrowserBundleExcluded`. The two clean installs must preserve the five historical

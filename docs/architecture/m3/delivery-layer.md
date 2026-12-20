@@ -59,7 +59,7 @@ Every numeric value below is a positive safe integer. A configured value outside
 | --- | --- | --- | --- | --- |
 | `maxAttempts` | 1 | 10 | 5 | Publication attempts per item (§4.3). |
 | `deadlineMs` | 30 000 | 600 000 | 120 000 | From the admission clock reading (§4.4). The minimum equals the maximum of `perRelayTimeoutMs`, so no combination of in-bound values needs a cross-field rule. |
-| `perRelayTimeoutMs` | 11 000 | 30 000 | 12 000 | Per relay, per attempt (§5.3); also the `start()` connection-phase bound, and at least twice the port-call timeout. The minimum exceeds `RelayPool`'s fixed 10 000 ms host-timer connection timeout, so the host-time bound of §5.2 on waiting for connection attempts never exceeds one per-relay timeout of host time. |
+| `perRelayTimeoutMs` | 11 000 | 30 000 | 12 000 | Per relay, per attempt (§5.3); also the `start()` connection-phase bound, and at least twice the port-call timeout. The minimum exceeds `RelayPool`'s historical default and maximum 10 000 ms host-timer connection timeout; an explicit DIRECT `connectTimeoutMs` selects its actual timer under C-SDK §4.4. The conservative no-factory settlement allowance in §5.2 may retain the 10 000 ms maximum. |
 
 `receiptMode` defaults to `RELAY_ACCEPTANCE_ONLY`, the mode that claims less.
 
@@ -396,12 +396,22 @@ Each pool is prepared, before it connects, in this order: the SDK calls its `dis
 
 ### 5.2 Connection, supervision and reconnection
 
+For DIRECT without a factory, the historical definitions remain explicit: an attempt is in
+progress until `connectAll()` settles; resolution with `0` and rejection both mean connection
+failure. At phase end connected means `healthCheck()` reports connected, not merely a previous
+positive count. A failed late settlement after successful start takes the same retirement and
+replacement path as an ordinary failed connection. These clauses do not introduce a host timer
+or change the historical no-factory lifecycle bounds.
+
 - In 0.5.0 Tor, `start()` checks managed containment after the client-state check and again after
   untrusted port/recovery calls, before preparing a relay set or catch-up and before start success.
   This does not shorten the initial phase. Containment yields
-  `E_SDK_SESSION_FAILED` with zero factory/socket/REQ calls and a readable archive. This is not a
+  `E_SDK_SESSION_FAILED` and a readable archive: already-contained input before relay-set/catch-up
+  preparation has zero total factory/socket/REQ calls; detection later in the initial phase or
+  before success permits no new such call after detection and invokes bounded failed-start cleanup
+  of existing resources. Earlier active calls are not retrospectively zero. This is not a
   new start condition in 0.4.0 or DIRECT; interface §5.4 owns those per-version surfaces.
-- `start()` runs in this order: `storage.list()`, whose result is checked in this order: a value that is not an array is a malformed value (`E_SDK_STORAGE_FAILED`); then, before any shape check, an element that is a plain object and has a value outside a closed set of the interface in any closed slot it carries (its `state`, interface §6.1; its `receiptMode`, interface §4.1; its `lastCode`, which is `null` or a result code of interface §5.2; or the `outcome` of any `relayOutcomes` entry, interface §6.3) is `E_SDK_UNKNOWN_CODE` (interface §5.3), whatever its other fields; then an element that is not a plain object with exactly the field names of the record of §6.4 is a malformed value (`E_SDK_STORAGE_FAILED`); these checks run before the emptiness rule, synchronously, in two ordered passes over the listed array (first the closed slots of every element, then the shape of every element, each pass stopping at its first failure), which read each element and each `relayOutcomes` entry it carries a bounded number of times, so their cost grows linearly with the listed data: there is no paging and no length bound, because a bound would change the code returned for an out-of-set value beyond it, and a caller whose store lists many records pays that cost at each `start()` before the result; any other non-empty array is `E_SDK_STORAGE_NOT_EMPTY`; only an empty array lets `start()` continue; `identity.getPublicKey()` (anything other than a lowercase 64-hex string is `E_SDK_IDENTITY_FAILED`), cached for the client's lifetime; preparing one pool per relay (§5.1); the connection phase. Each port call is bounded by the port-call timeout.
+- `start()` runs in this order: `storage.list()`, whose result is checked in this order: a value that is not an array is a malformed value (`E_SDK_STORAGE_FAILED`); then, before any shape check, an element that is a plain object and has a value outside a closed set of the interface in any closed slot it carries (its `state`, interface §6.1; its `receiptMode`, interface §4.1; its stored `lastCode`, using interface §5.3's exact slot/operation set for the selected client version, distinct from emitted delivery `lastCodes`; or the `outcome` of any `relayOutcomes` entry, interface §6.3) is `E_SDK_UNKNOWN_CODE` (interface §5.3), whatever its other fields; then an element that is not a plain object with exactly the field names of the record of §6.4 is a malformed value (`E_SDK_STORAGE_FAILED`); these checks run before the emptiness rule, synchronously, in two ordered passes over the listed array (first the closed slots of every element, then the shape of every element, each pass stopping at its first failure), which read each element and each `relayOutcomes` entry it carries a bounded number of times, so their cost grows linearly with the listed data: there is no paging and no length bound, because a bound would change the code returned for an out-of-set value beyond it, and a caller whose store lists many records pays that cost at each `start()` before the result; any other non-empty array is `E_SDK_STORAGE_NOT_EMPTY`; only an empty array lets `start()` continue; `identity.getPublicKey()` (anything other than a lowercase 64-hex string is `E_SDK_IDENTITY_FAILED`), cached for the client's lifetime; preparing one pool per relay (§5.1); the connection phase. Each port call is bounded by the port-call timeout.
 - The connection phase calls `connectAll()` on every real pool in parallel. Its result is a count;
   the internal relay-set `start` returns exactly `{ connectedRelays }`, and the SDK wraps that count
   as interface §4.2's public success value `{ clientState: 'RUNNING', connectedRelays }`. The phase
@@ -565,6 +575,11 @@ S7 adds the synchronous option `subscriptionSince(relayIndex)` to the relay set:
 
 **With `ports.receiveState`** (interface §8.5) the following replaces the cursor rules above; the catch-up timer, the re-request rule and S7 are unchanged.
 
+For Tor, cursor writes and loaded-cursor membership use the canonical endpoint identity of
+interface §4.6/§8.5; for DIRECT they use the exact configured string. The public
+`RECEIVE_STATE_CLOCK_SKEW.relay` remains the current configured string in either profile. An
+explicit versus omitted Tor default port changes neither stored key nor loaded membership.
+
 - *Subscription ids.* The unchanged `RelayPool` exposes no `CLOSE`, so the catch-up generation is per pool: every pool of a relay, the first and each replacement, gets a fresh id `<base>.<n>`, where `<base>` is the client's `s`-prefixed id above and `n` counts from 1 the pools prepared for that relay in this client run. That id is used for the pool's first `REQ`, every re-request on it and the matching of its inbound `EVENT`, `EOSE` and `CLOSED` frames; a late `EOSE` or frame carrying another id has no effect. The relay set reads it through the option S8 `subscriptionIdFor(relayIndex)`, called when a pool is prepared, before its issue notice; a throw or a return that is not a non-empty string of at most 64 characters keeps `<base>`. The option `onRelayConnected(relayIndex)` is called when a pool's connection attempt settles connected; its throw is ignored.
 - *Issue and `since`.* Each issue notice (initial, replacement or periodic) records the issue time `floor(clock.now() / 1000)` as outstanding on the current pool; an invalid clock reading records nothing and the request has no `since`. A cursor, loaded or committed in this run, with `syncedUntil > floor(clock.now() / 1000)` at an issue is treated as absent from then on: the request has no `since`, the value is not reused, the next complete barrier replaces it even when lower, and `RECEIVE_STATE_CLOCK_SKEW` is emitted once per relay per run. Otherwise `since = max(0, syncedUntil − 120)`, also on the first `REQ` of the first pool; no cursor is derived from `created_at` or any other `EVENT` field. The rule decides the filter actually sent, including the explicit `since` passed to S7 `resubscribe`. A local clock running ahead while requests are issued remains a limit: the cursor it produces is corrected at the first request issued after the clock returns.
 - *Barrier.* Every inbound `EVENT` frame is counted per relay **before** the volatile queue of §7.1, including live frames after `EOSE`. Each counted frame is later accounted as staged, durably seen, invalid, a receipt, or not admitted because `isKnownSender` returned `false`, or as a failure: a queue drop, a failed or timed-out `isKnownSender`, a failed or uncertain `stage`, a refused or uncertain `commit`, an admission refused at a quota, or a frame received while the receive state is paused or frozen. A failure tied to a known event id is cleared only once that id has later been accounted as staged, durably seen or not admitted, or its entry committed or its uncertain commit resolved; an invalid copy does not clear it (precision of #556 §9: an invalid copy carrying the id does not show that the authentic event with that id is invalid, so the failure holds until a valid copy is accounted or the run ends); a failure whose event cannot be identified blocks cursor commits for that relay for the rest of the client run. At most 4 096 distinct failed event ids are kept per relay (§3): a failure that would add a 4 097th clears the kept ids and, like a failure whose event cannot be identified, blocks cursor commits for that relay for the rest of the client run, whatever is accounted later. A later `EOSE` or clean pool never clears a failure by itself.
@@ -588,7 +603,8 @@ applies the same close/confirmation/reserve/disposal protocol to useful sockets 
 
 **DIRECT without a factory.** The historical cleanup is retained: wait for current connection
 attempts to settle (at most the historical 10000 ms host allowance, overlapping any start wait),
-then dispose each current pool; retired pools were disposed at retirement. Here a connection is
+then dispose each current pool; retired pools were disposed at retirement. `dispose()` calls
+`close()` on each exposed socket, drops the pool's reference and removes listeners. Here a connection is
 closed when `close()` has started its closing handshake, no SDK reference remains and it can no
 longer send or receive. The historical pool exposes no release-completion signal and no time to
 physical closure is claimed. Its automatic reconnection was disabled before connection (§5.1).
@@ -818,7 +834,7 @@ The JSON below is normative and closed. Prose clarifies but does not widen it. D
   "sdkWireVersion": "styx-m3-sdk/0.3.0-experimental",
   "sdkInterfaceDoc": {
     "path": "docs/architecture/m3/sdk-interface.md",
-    "sha256": "fc4f498db7c86a8103660173d45a8e9785925b3821837dea9d4c8479d7968395",
+    "sha256": "423663ba6f234bc27155bb17970c309da27b7ac7f0952b165bb6de1804c5a10a",
     "surfaceAmendment": "the candidate SDK bytes for this change: closed version set, transport profile and per-version codes; inherited authority and provenance citations remain historical"
   },
   "publicSurfaceChanged": true,
@@ -1837,9 +1853,10 @@ The JSON below is normative and closed. Prose clarifies but does not widen it. D
     "shutdownUsefulSockets": "cancel connecting attempts immediately; preserve useful sockets for G3-permitted bounded S6 drain, then close/confirm/reserve/dispose",
     "directWithoutFactory": "historical formulas and closure semantics unchanged; this Q protocol applies only with a factory"
   },
-  "futureQualificationOwner": "interface sections 10.1 and 10.2 preserve all future campaign and browser obligations; no campaign, browser package or prototype integration authorized here",
+  "futureQualificationOwner": "interface sections 10.1 and 10.2 own controlled qualification's four preregistered frozen values and subsequent outcome record, distinct future campaign and browser obligations; no execution, campaign, browser package or prototype integration authorized here",
   "transportConformanceChecks": [
     "initialAggregationOrderIndependent",
+    "realResourceCleanupZeroDescriptors",
     "operationalCounterPhaseAttribution",
     "ordinaryThirdFailureExhausted",
     "unsolicitedCancelNeutral",
@@ -1881,7 +1898,7 @@ Conformance of M3-RECEIVE-1, with deterministic fake ports, demonstrates: withou
 
 Conformance of M3-INVITE-WAITS demonstrates, with an in-process WebSocket double: an `EOSE` from a relay whose connection was lost before the end of the operation's connection phase, and one from a relay whose connection opened only after it, does not end the KeyPackage fetch, and a valid KeyPackage that a relay counted connected at the phase end sends within the wait is chosen; the fetch ends before its bound once every counted relay has sent `EOSE`, and a counted relay that stays silent does not contribute; `publishKeyPackage` and `invite` end at the first `ACCEPTED` and report only the relays accepting by then, while a refusal alone does not end the publication and no acceptance before the attempt timeout is `E_SDK_PUBLISH_NOT_ACCEPTED`; S9 is called once at the phase end with exactly the counted relay indices, not at all without a connected relay, and a throwing observer changes nothing.
 
-Conformance of M3-RECEIVE-LIMITS demonstrates: a frame whose cost exceeds the frame maximum not retained, and nothing queued by a stop re-entered from the cost walk, its marker discarded with `E_SDK_INBOUND_INVALID` in arrival order, including a valid event in a frame carrying a large, deeply nested or self-referencing extra element, and with `ports.receiveState` accounted at once as invalid, or as a failure when only the frame's other elements exceed the bound, but as a dropped frame (a failure) when its marker does not fit the retained total; an oversized `content` still discarded with `E_SDK_INBOUND_INVALID` in arrival order, also far over the frame maximum; maximal valid message frames, of exactly 349 528 characters of `content`, filling the retained total while validation is held, the next one refused, a small frame still admitted beside them, and after their processing the refused frames admitted on a replay and a fresh batch admitted exactly as the first; waiting messages keeping their charge until their open starts; discarded, duplicate and receipt frames releasing theirs; with `ports.receiveState`, 4 096 distinct failed ids all later accounted letting the next `EOSE` commit, while one more blocks cursor commits for that relay for the rest of the run, also after valid replays, a clean later request and `EOSE`, the other relay still committing; one million issue notices without `EOSE` keeping memory constant, with the earliest issue time, the first of equal ones, still committed and the invitation rule unchanged; a `receiveOutcome` that is a number, `null`, `undefined`, a boolean or an object reported as `E_SDK_UNKNOWN_CODE` with the entry still `PENDING`; an `OK` frame of three or five elements, or with a fourth element that is not a string, leaving the relay `PENDING` until `TIMED_OUT` while a later exact frame still settles it; a periodic re-request whose issue notice finds the cursor in the future sent without `since`, with `RECEIVE_STATE_CLOCK_SKEW`, and no re-request sent when its `healthCheck()` or issue notice freezes or disposes the relay set; an event with a non-enumerable or symbol eighth own key refused with `E_SDK_INBOUND_INVALID`; and, unchanged, the 0.3.1 inbound path reading each of the five codes added in interface 0.4.0 as `E_SDK_UNKNOWN_CODE` (interface §5.3).
+Conformance of M3-RECEIVE-LIMITS demonstrates: a frame whose cost exceeds the frame maximum not retained, and nothing queued by a stop re-entered from the cost walk, its marker discarded with `E_SDK_INBOUND_INVALID` in arrival order, including a valid event in a frame carrying a large, deeply nested or self-referencing extra element, and with `ports.receiveState` accounted at once as invalid, or as a failure when only the frame's other elements exceed the bound, but as a dropped frame (a failure) when its marker does not fit the retained total; an oversized `content` still discarded with `E_SDK_INBOUND_INVALID` in arrival order, also far over the frame maximum; maximal valid message frames, of exactly 349 528 characters of `content`, filling the retained total while validation is held, the next one refused, a small frame still admitted beside them, and after their processing the refused frames admitted on a replay and a fresh batch admitted exactly as the first; waiting messages keeping their charge until their open starts; discarded, duplicate and receipt frames releasing theirs; with `ports.receiveState`, 4 096 distinct failed ids all later accounted letting the next `EOSE` commit, while one more blocks cursor commits for that relay for the rest of the run, also after valid replays, a clean later request and `EOSE`, the other relay still committing; one million issue notices without `EOSE` keeping memory constant, with the earliest issue time, the first of equal ones, still committed and the invitation rule unchanged; a `receiveOutcome` that is a number, `null`, `undefined`, a boolean or an object reported as `E_SDK_UNKNOWN_CODE` with the entry still `PENDING`; an `OK` frame of three or five elements, or with a fourth element that is not a string, leaving the relay `PENDING` until `TIMED_OUT` while a later exact frame still settles it; a periodic re-request whose issue notice finds the cursor in the future sent without `since`, with `RECEIVE_STATE_CLOCK_SKEW`, and no re-request sent when its `healthCheck()` or issue notice freezes or disposes the relay set; an event with a non-enumerable or symbol eighth own key refused with `E_SDK_INBOUND_INVALID`; and, unchanged, for a 0.4.0 client, the 0.3.1 inbound path reading each of the five codes added in interface 0.4.0 as `E_SDK_UNKNOWN_CODE` (interface §5.3).
 
 Conformance of the Tor profile demonstrates: a Tor configuration that omits any of the four timing
 fields, or that violates any of the three cross-field constraints, is rejected at creation with zero
@@ -1902,6 +1919,7 @@ executed immediately before every socket send including the drain; and every ord
 step in the Tor profile is bounded by a host backstop of the same delay.
 
 Named future conformance checks are `initialAggregationOrderIndependent`,
+`realResourceCleanupZeroDescriptors`,
 `operationalCounterPhaseAttribution`, `ordinaryThirdFailureExhausted`, `unsolicitedCancelNeutral`,
 `unknownPostOpenCloseNeutral`, `factoryCleanupAllPathsBothProfiles`, `directMinimumCleanupBound`,
 `lateAcceptanceBelowPortTimeout`, `lastGuardStoredAndResubscribedReq`,
@@ -1918,6 +1936,18 @@ is separate. `previousReaderRollbackRealExecutionRequired` remains an unexecuted
 obligation of §6.4; a fabricated fixture cannot close it. Interface §9.1 owns exact import equality
 and runtime traps, and §10.1/§10.2 preserve future campaign/browser obligations without authorizing
 execution. This document reports no new runtime test result.
+
+**Real-resource cleanup qualification.** The fake lifecycle proof belongs to the socket-seam
+implementation; controlled qualification must separately exercise the real reference adapter and
+real owned socket resource with release confirmation withheld. It must observe forced close at
+`L`, completed resource release within `L + R_clean`, and zero residual descriptors, sockets,
+listeners and timers after failed start, shutdown, retirement/replacement and orphan cleanup,
+including CONNECTING. Wrapper `onclose` before actual release does not qualify. A missing resource
+observation or remaining descriptor fails the gate; a fake or mere callback count is not a real-
+resource proof. `realResourceCleanupZeroDescriptors` names this unexecuted obligation. Controlled
+qualification also preregisters all four parameters and preserves them verbatim in its later
+outcome report under interface §10.1; qualification data may not retune formulas or select an
+outcome. No part of this paragraph authorizes or reports such execution now.
 
 This version adds the Tor-profile parameters, the deadline margin `W`, the cleanup limit `L` and the
 cleanup reserve `R_clean` of §3, the transport-budget rules of §4.3 and §4.7, the cause channel, endpoint
