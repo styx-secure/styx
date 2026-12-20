@@ -23,7 +23,7 @@ The outer bounds of #400 §2(b), restated in interface §2, bind every rule belo
 3. Relay acceptance (`RELAY_ACCEPTED`, `RELAY_ACCEPTED_AWAITING_RECEIPT`, per-relay `ACCEPTED`) and recipient receipt (`RECIPIENT_RECEIPT_RECEIVED`) are distinct. A valid receipt establishes only that a structure signed with the recipient identity's key acknowledged this message's event id (§7.3). A conforming recipient SDK sends a receipt only after it opened the message and emitted `MESSAGE_RECEIVED` (§7.2), but the sender cannot verify that. Neither relay acceptance nor a receipt proves that a person read the message.
 4. Process lifetime only. Every queue, timer, window and record of this document lives in the memory of one client in one process. On an explicit, orderly `shutdown()` every non-terminal item is reported as `LOST_ON_SHUTDOWN`. After a crash or abrupt termination nothing is reported and nothing is recovered; no claim is made for that case. The sole exception is the receive state that the caller's `ports.receiveState` holds under bound 2; the outbound queue is never recovered.
 5. No normative wire format. The structures of §6 are SDK-internal, experimental and versioned with `SDK_WIRE_VERSION`, independently of the interface version string. They are not a Styx protocol semantic and not a Nostr standard.
-6. Relay URLs reach the delivery layer only from `config.relays`. No module contains a relay URL literal, a default relay list or a fallback relay. Hosts are loopback IP literals or caller-allowlisted `wss:` hosts under interface §4.1, with no host literal or default list in lane code; lane tests, preview and examples remain loopback-only.
+6. Relay URLs reach the delivery layer only from `config.relays`. No module contains a relay URL literal, a default relay list or a fallback relay. DIRECT uses loopback IP literals or caller-allowlisted `wss:` hosts; Tor uses interface §4.6's remote onion endpoints only. No host literal or default list exists in lane code; lane tests, preview and examples remain loopback-only.
 
 ### 2.1 G3 qualification for managed persisted MLS state (Issue #599)
 
@@ -53,25 +53,102 @@ callback qualifies them. No stored format, public enumeration, version or schema
 
 ## 3. Parameters, bounds and defaults
 
-Every value below is a positive safe integer. A configured value outside its bounds REJECTs at `createStyxClient` with `E_SDK_INVALID_CONFIG` (interface §4.1). An absent `delivery` field takes its default.
+Every numeric value below is a positive safe integer. A configured value outside its bounds REJECTs at `createStyxClient` with `E_SDK_INVALID_CONFIG` (interface §4.1). The first table and its absent-field numeric defaults apply only to DIRECT. Tor's three numeric delivery fields and connection timeout are always explicit; `receiptMode` retains its existing default in both profiles.
 
 | Parameter | Minimum | Maximum | Default | Notes |
 | --- | --- | --- | --- | --- |
 | `maxAttempts` | 1 | 10 | 5 | Publication attempts per item (§4.3). |
 | `deadlineMs` | 30 000 | 600 000 | 120 000 | From the admission clock reading (§4.4). The minimum equals the maximum of `perRelayTimeoutMs`, so no combination of in-bound values needs a cross-field rule. |
-| `perRelayTimeoutMs` | 11 000 | 30 000 | 12 000 | Per relay, per attempt (§5.3); also the `start()` connection-phase bound, and at least twice the port-call timeout. The minimum exceeds `RelayPool`'s fixed 10 000 ms host-timer connection timeout, so the host-time bound of §5.2 on waiting for connection attempts never exceeds one per-relay timeout of host time. |
+| `perRelayTimeoutMs` | 11 000 | 30 000 | 12 000 | Per relay, per attempt (§5.3); also the `start()` connection-phase bound, and at least twice the port-call timeout. The minimum exceeds `RelayPool`'s historical default and maximum 10 000 ms host-timer connection timeout; an explicit DIRECT `connectTimeoutMs` selects its actual timer under C-SDK §4.4. The conservative no-factory settlement allowance in §5.2 may retain the 10 000 ms maximum. |
 
 `receiptMode` defaults to `RELAY_ACCEPTANCE_ONLY`, the mode that claims less.
+
+**Tor profile.** With `transport.profile = 'TOR_SOCKS5_ONION'` (interface §4.4) the four timing
+fields are mandatory and explicit, take no default at any level, and are bounded differently:
+
+| Parameter | DIRECT (unchanged) | Tor profile |
+| --- | --- | --- |
+| `connectTimeoutMs` | 1 000–10 000, default 10 000 | 10 000–120 000, explicit, no default |
+| `perRelayTimeoutMs` | 11 000–30 000, default 12 000 | 15 000–180 000, explicit, no default |
+| `deadlineMs` | 30 000–600 000, default 120 000 | 60 000–600 000, explicit, no default |
+| `maxAttempts` | 1–10, default 5 | 1–3, explicit, no default |
+
+An omitted, out-of-range or non-integer field REJECTs at `createStyxClient` with
+`E_SDK_INVALID_CONFIG`, with zero attempts started. Three cross-field constraints apply to the Tor
+profile and to no other: (1) `connectTimeoutMs < perRelayTimeoutMs`; (2)
+`maxAttempts × perRelayTimeoutMs ≤ deadlineMs`; (3) `deadlineMs ≥ perRelayTimeoutMs + W`, where `W`
+is the deadline margin fixed below. A violation REJECTs with `E_SDK_INVALID_CONFIG`. Constraint 2
+deliberately excludes signing and backoff, so the deadline may truncate the last attempt; that is the
+intended reading and not a defect. In the direct profile none of the three constraints applies and
+every direct range and default above is unchanged. The Tor ranges are a design choice: the negative
+transport report qualifies none of them, no value, percentile or duration is derived from it, and a
+number this document fixes that the bench later cannot confirm is corrected by a new act, never
+weakened silently.
+
+**Deadline margin `W`.** `W = P = floor(perRelayTimeoutMs / 2)`. Constraint 3 requires `W` to be at
+least `P`; the minimum is chosen because `P` is already the upper bound of every port call, so
+`perRelayTimeoutMs + P` is exactly the longest time in which one attempt can settle by adding its own
+timeout to the last port call still in flight. This is the smallest margin the plan permits. A larger
+`W` raises the minimum admissible deadline; for a fixed attempt start it leaves a configured deadline
+unchanged or moves it later, and cannot widen the truncation window. It does not by itself account
+for signing and all retry backoffs. The rejected alternative is `W = 2P`, which requires a larger
+minimum without an additional required property. With `W = P`, constraint 3 reads
+`deadlineMs ≥ perRelayTimeoutMs + floor(perRelayTimeoutMs / 2)`. That exact integer form is the
+rule, not `ceil(1.5 × perRelayTimeoutMs)`: for example, `perRelayTimeoutMs = 40001` needs `60001`,
+not `60002`, subject also to the other two constraints.
+
+**Cleanup limit `L` and cleanup reserve `R_clean`.** `R_clean = 1 000 ms`, reusing the fixed terminal
+processing slack already defined in this document rather than introducing a new constant.
+`L = P − R_clean = floor(perRelayTimeoutMs / 2) − 1 000`, the wait for the release confirmation of
+interface §4.4: strictly below `P`, with `L + R_clean ≤ P`, so the adapter force-closes at `L`'s
+expiry and then has the whole reserve to release its resources and receive `onclose`. With
+`perRelayTimeoutMs = 15 000`, the minimum of the Tor range, `P = 7 500` and `L = 6 500`. The rejected
+alternative is a proportional reserve such as `P / 4`, which makes the value configuration-dependent
+without a demonstrable gain. `BOUND.dispose = perRelayTimeoutMs + P` remains sufficient and is not
+widened. The same limit and reserve apply to a factory client in the direct profile: the wait for a release
+confirmation is a property of the factory contract, not of the Tor profile, so a direct client created
+with a factory uses `L` and `R_clean` too, while a direct client without a factory keeps its historical
+bounds unchanged. At DIRECT's minimum `perRelayTimeoutMs = 11000`, `P = 5500` and `L = 4500`;
+the reserve remains 1000 ms, so cleanup fits there too. In `acceptInvite` the deadline starts before
+the connection phase. A Welcome already available at the minimum configuration admitted by constraint
+3 is eligible for join only while the pre-join reading is before both deadline and KeyPackage
+expiration (§7.1); the constraint neither bypasses those checks nor truncates an eligible join.
+With `connectTimeoutMs < P`, a late acceptance must retain its successful result while cleanup uses
+its own full allowance; connection timeout alone is not the invitation's completion bound.
+
+**Validator rules for the two profiles.** The record of §12 and its conforming validator carry two
+profile rules. A direct parameter is described by its minimum, its maximum and its default, and the
+historical cross-field rule that the `deadlineMs` minimum is not below the `perRelayTimeoutMs`
+maximum stays in force for that profile. A Tor parameter is described by its own minimum and
+maximum, by the marker that it is mandatory with no default, and by the three cross-field
+constraints of this section evaluated on each configuration; the historical cross-field rule is a
+direct-profile table rule and does not apply to Tor. A constraint on one selected Tor configuration
+does not imply a relation between its table's independent range endpoints. A validator that applies
+the direct-profile table rule to Tor rejects the delivered
+Tor ranges: that is a defect of the validator, not of the ranges, and it must represent a mandatory
+parameter with no default rather than inventing one.
+
+**Nominal duration of the initial connection phase.** The initial connection phase waits the full
+`perRelayTimeoutMs` unless it is disposed, so its nominal duration on the configured clock is
+`perRelayTimeoutMs`: between 15 000 and 180 000 ms in the Tor ranges, with the host backstop of
+§5.2, even when an opening or a refusal arrives earlier. An early callback from an injected clock can
+conclude it before the corresponding wall-clock duration, even without disposal. This document
+introduces no early termination of the initial phase, and a request rejected before the phase does
+not have this duration. No share of that duration is attributed to Tor, and no estimate of it is
+derived from the negative transport report.
 
 Fixed values (not configurable in this version):
 
 | Value | Fixed at | Meaning |
 | --- | --- | --- |
-| Port-call timeout | `floor(perRelayTimeoutMs / 2)` of the client's effective value (5 500 ms to 15 000 ms; 6 000 ms by default) | Enforced with the host `setTimeout`, never with the clock port (interface §8). Two sequential port calls together never exceed `perRelayTimeoutMs`, which never exceeds `deadlineMs` (§4.4). |
+| Port-call timeout `P` | `floor(perRelayTimeoutMs / 2)` of the client's effective value: DIRECT 5 500–15 000 ms (default 6 000); Tor 7 500–90 000 ms (explicit) | Host `setTimeout`, never the clock port. Two sequential calls take at most `perRelayTimeoutMs`, which never exceeds `deadlineMs` in an admitted configuration (§4.4). |
 | Receipt drain bound | the port-call timeout (`floor(perRelayTimeoutMs / 2)`, 6 000 ms by default) | From the synchronous `shutdown()` call on the host `setTimeout`, never the clock port; owed receipts only (§7.2). |
 | Payload maximum | 65 536 bytes | `send` with a larger `payload` returns `E_SDK_PAYLOAD_TOO_LARGE`. |
 | Queue bound | 256 non-terminal items per client | A `send` that would exceed it returns `E_SDK_QUEUE_FULL`. |
 | Terminal processing slack | 1 000 ms | §4.4. |
+| Deadline margin `W` (Tor profile) | `floor(perRelayTimeoutMs / 2)` | §3; constraint 3 of the Tor profile. |
+| Cleanup limit `L` (every factory client) | `floor(perRelayTimeoutMs / 2) − 1 000` ms | §3; the wait for the release confirmation of interface §4.4. |
+| Cleanup reserve `R_clean` (every factory client) | 1 000 ms | §3; with `L + R_clean = floor(perRelayTimeoutMs / 2)`. |
 | Backoff base | 1 000 ms | §4.3. |
 | Backoff cap | 30 000 ms | §4.3. |
 | Inbound duplicate window | 4 096 event ids per client | §8. |
@@ -91,6 +168,26 @@ Fixed values (not configurable in this version):
 The SDK does not inspect the size of a ciphertext or a plaintext that the session port returns (interface §8.2). Relays may refuse large events; such a refusal is an ordinary relay outcome (§5.3). Inbound, the SDK reads only the length of an event's `content` string (§7.1 step 1), never ciphertext bytes; a sender whose session port returns more than 262 146 bytes (whose base64 exceeds 349 528 characters) publishes an event that conforming recipients discard, and the sender is not told.
 
 Invitation fixed bounds: KeyPackage lifetime 3 600 seconds; KeyPackage `created_at` at most 600 seconds after the local clock (§6.5); KeyPackage bytes 1–65 536; Welcome and ratchet-tree bytes each 1–262 144; gift-wrap content at most 1 048 576 characters; at most 1 024 unexamined candidate events per invitation operation and at most 4 096 remembered wrap digests per acceptance (§7.1). Port returns obey the same bounds; a violation is that port's failure, except a failing unwrap candidate is ignored. These bounds do not limit existing delivery ciphertext.
+
+**Lifecycle-bound table (owner of profile-specific formulas).** Let `T = perRelayTimeoutMs`,
+`P = floor(T/2)`, `C = connectTimeoutMs`, `Q = L + R_clean = P`, and `D = deadlineMs`.
+Cleanup of sockets/sets is concurrent, not multiplied by endpoint count. These are host-time
+allowances conditional on the host executing callbacks; the receive recovery pass's separately
+unbounded total duration (§7.4) is unchanged.
+
+| Path | DIRECT without a factory | Any factory client (DIRECT or Tor) |
+| --- | --- | --- |
+| Connection attempt | historical maximum 10000 ms | `C`: DIRECT 1000–10000; Tor 10000–120000 |
+| Failed-start transport phase plus cleanup, after earlier port/recovery work | historical `T`, connection-settlement wait overlaps the phase | `T + Q`; cancel/close does not wait for a connecting socket to open |
+| Relay-set disposal allowance `BOUND.dispose` | `T + P`, unchanged | `T + P`, unchanged; even a connection wait plus cleanup is at most `C + Q < T + P` |
+| `publishKeyPackage` / `invite` total | `2P + 3T + 10000`, unchanged | `2P + 3T + C + Q` |
+| `acceptInvite` total | `D + 1000 + 2P + 10000`, unchanged | `D + 1000 + 2P + C + Q` |
+| Shutdown beyond a `start` already in progress, before invitation addition | historical `4P + 10000 + P` (last `P` is receipt drain) | `4P + C + Q + P` (last `P` is receipt drain) |
+| Invitation addition to shutdown | at most `T + P`, unchanged | at most `T + P`; independent sets/cleanup overlap delivery disposal |
+
+The factory formulas replace the historical extra `10000` with configured `C` and the complete
+cleanup allowance `Q`, including both confirmation wait and reserve. They do not widen
+`BOUND.dispose`, change DIRECT numeric defaults or supply a Tor default.
 
 ## 4. Outbound queue
 
@@ -134,12 +231,30 @@ On success the item is `QUEUED` with `attempts = 0` and every per-relay outcome 
 ### 4.3 Attempts, retransmission and backoff
 
 - An attempt starts by moving the item `QUEUED` → `IN_FLIGHT` and incrementing `attempts`. `attempts` never exceeds `maxAttempts`.
+- **Transport budget, phases and attribution.** The transport budget of §4.7 is per relay set and per
+  endpoint. Each attempt is attributed to the phase in which it **started**, never to the phase of
+  its outcome callback: an attempt started in the initial connection phase whose outcome is reported
+  during operation is not an operational attempt, and an initial outcome, however late, is never the
+  exhaustion of the transport budget. On entering operation the consecutive-failure counter of every
+  endpoint starts at zero, so an ordinary failure of an attempt started in the initial phase never
+  increments it, even when its outcome arrives during operation. A structural refusal of the factory
+  is the single exception and exhausts that endpoint's budget immediately, in any phase. A relay-only
+  error neither consumes nor exhausts the transport budget. An explicit relay-class cause
+  (`TARGET_UNREACHABLE`, `UPGRADE_REFUSED`) proves progress beyond the proxy and resets that
+  endpoint's transport counter and terminality, even if the relay stays unreachable. An absent or
+  unknown cause is relay-classified but proves no recovery: it is neutral and neither increments nor
+  resets the counter or the terminality. Three consecutive transport failures of attempts started in
+  operation, interrupted by an explicit relay cause or by any successful opening, exhaust that
+  endpoint's budget; a successful opening also resets its transport counter and terminality.
+  The order matters and the exact sequences are these, where `T` is a transport failure of an attempt started in operation, `R` an explicit relay-class cause and `unknown` an absent or unknown cause: `T,T,R,T` leaves the counter at one; `T,T,unknown,T` reaches three, because the unknown cause is neutral between failures; `T,T,T,R` clears the exhaustion and the relay-only failure that follows is not attributed to the proxy.
 - On the first attempt only, the SDK builds the outbound message event of §6.2 and obtains its signature from `identity.sign({ digest })`, bounded by the port-call timeout. A return other than a 64-byte `Uint8Array` is a malformed value and moves the item to `FAILED_NOT_ACCEPTED` with `lastCode: 'E_SDK_IDENTITY_FAILED'` (subject to §4.5). The SDK does not verify its own outbound signature (interface §8.3 and §9 allow `schnorr.verify` for inbound structures only); a signature that relays refuse yields `REJECTED` outcomes. The signed event is kept with the item. Every retransmission republishes exactly these bytes, so retransmissions carry the same event id and never call `seal` or `sign` again.
 - The attempt timeout is armed when the attempt starts publishing: on the first attempt, after `identity.sign` has returned a valid signature; on later attempts, when the attempt starts. No attempt timeout runs while the signing call is in progress, so no attempt can time out or be retried before its event is signed, whatever the clock port does; the signing call is bounded on host time by the port-call timeout (interface §8), and the deadline (§4.4) keeps running. If the deadline, `cancel` or `shutdown()` makes the item terminal while signing is in progress, the signing continuation does nothing further (§4.5) and its signature is discarded. If signing fails, the item becomes terminal as above: no relay was published to and no attempt timeout was armed, so no relay outcome of that attempt is set and none becomes `TIMED_OUT`; every entry keeps `PENDING`, the value every entry has from admission until a relay outcome is set, and here means only that the event was never published.
 - The attempt publishes the signed event in parallel to every configured relay (§5.3). Its publication phase ends at the first of: one relay reports `ACCEPTED`; every relay has a non-`PENDING` outcome for this attempt; the attempt timeout of `perRelayTimeoutMs`, armed when publishing starts, has elapsed, measured on the clock port with a host `setTimeout` backstop of the same delay (every relay still `PENDING` becomes `TIMED_OUT`). Without an acceptance, the attempt ends with its publication phase. An acceptance never clears the attempt timeout: the relays still `PENDING` keep settling and become `TIMED_OUT` when it elapses (§5.3), in every mode.
 - If the publication phase ended with an acceptance, the item moves to `RELAY_ACCEPTED` (mode `RELAY_ACCEPTANCE_ONLY`) or `RELAY_ACCEPTED_AWAITING_RECEIPT` (mode `RECIPIENT_RECEIPT`). No retransmission ever happens after an acceptance is recorded: the accepting attempt is the item's last, whatever the value of `attempts`, and no further attempt can start.
 - In `RECIPIENT_RECEIPT` mode an attempt that records an acceptance is the item's last attempt, and it does not end at the acceptance: its publication phase ends there (the item moves `IN_FLIGHT` → `RELAY_ACCEPTED_AWAITING_RECEIPT` and nothing is published again), and the attempt itself ends only at a valid receipt (`RECIPIENT_RECEIPT_RECEIVED`), at the deadline (`FAILED_NO_RECEIPT`, §4.4), at a fault (`FAILED_NO_RECEIPT`, §4.5), at `cancel` or at `shutdown()`. The attempt sequence therefore ends when that accepted attempt ends, whatever the number of attempts left under `maxAttempts` (interface §6.1 defines `FAILED_NO_RECEIPT` as the terminal state for no valid receipt by the deadline or an unrecoverable fault after acknowledgement), and every way it ends without the success state is a terminal failed state, as interface §2.1 requires: there is no moment at which the attempts are exhausted and the item is neither successful nor terminal. With `maxAttempts` 1, the single attempt either ends without acceptance (`FAILED_NOT_ACCEPTED`) or is accepted and ends at the receipt, the deadline, a fault, `cancel` or `shutdown()`. This matches interface §6.1, which defines `FAILED_NO_RECEIPT` as "no valid recipient receipt arrived by the deadline, or an unrecoverable fault after acknowledgement" and `FAILED_NOT_ACCEPTED` as exhaustion "before any relay acknowledgement", and adds that an item that reached `RELAY_ACCEPTED_AWAITING_RECEIPT` never later reports `FAILED_NOT_ACCEPTED`. In `RELAY_ACCEPTANCE_ONLY` mode the acceptance is the success state and ends the attempt.
-- Otherwise, with `n = attempts` (the number of the attempt that just ended), the retry delay is computed by the pure function
+- Otherwise, apply §4.7 first for a 0.5.0 factory client. Only if it selects the historical branch,
+  use the following retry rules unchanged. With `n = attempts` (the attempt that just ended), the
+  retry delay is described by the pure function
 
   `base(n) = min(1000 × 2^(n−1), 30000)` ms and `delay(n, u) = floor(base(n) / 2) + floor(u × base(n) / 2^33)`,
 
@@ -161,7 +276,11 @@ Deadline check before success. Immediately before it records a transition into `
 - A storage write that fails during background processing (§6.4) does not undo the transition just recorded. If the item is still non-terminal, it moves at once to its applicable terminal failed state with `lastCode: 'E_SDK_STORAGE_FAILED'`: `FAILED_NOT_ACCEPTED` from `QUEUED` or `IN_FLIGHT`, `FAILED_NO_RECEIPT` from `RELAY_ACCEPTED_AWAITING_RECEIPT`. A failed write of a terminal state changes nothing. An `update` that returns `false` (interface §8.1: the record is absent) is a failed write under this rule. A `remove` that undoes a failed admission succeeds when it returns `true` or `false` (interface §8.1: `false` means the record is absent, so the absence the cleanup needs holds): the method keeps its original failure result, and no residual item and no event exist. Only a `remove` that fails, throws, times out or returns a malformed value leaves a possible residual item, which follows the residual-item rule of interface §5.2 (§4.2).
 - An internal fault, or a clock or random value that is invalid, moves a non-terminal item to its applicable terminal failed state (same mapping) with `lastCode: 'E_SDK_INTERNAL'`.
 - Unknown values follow interface §5.3 exactly and take precedence over any other code. A code, state or outcome name outside the closed sets of the interface that a lane module of §9 yields, or that a port return carries in a `code`, `state` or `outcome` property, is `E_SDK_UNKNOWN_CODE`: in a method result it is `{ ok: false, code: 'E_SDK_UNKNOWN_CODE' }`, a non-terminal item moves to its applicable terminal failed state with `lastCode: 'E_SDK_UNKNOWN_CODE'`, and during inbound processing it emits `INBOUND_DISCARDED` with `E_SDK_UNKNOWN_CODE`. Any other port return that is not the exact success shape of interface §8 is a malformed value of that port. Values from relays are not lane-module values; a relay frame that is malformed or unexpected is ignored as §5.3, §5.4 and §7.1 specify, which can only lead to `TIMED_OUT`, never to acceptance.
-- `lastCode` is `null` for exhaustion, deadline, `CANCELLED` and `LOST_ON_SHUTDOWN`, and otherwise one of `E_SDK_STORAGE_FAILED`, `E_SDK_IDENTITY_FAILED`, `E_SDK_INTERNAL` or `E_SDK_UNKNOWN_CODE`. A success state always has `lastCode: null`.
+- `lastCode` is `null` for historical attempt exhaustion, deadline, `CANCELLED` and
+  `LOST_ON_SHUTDOWN`; a success state always has `lastCode: null`. The historical non-null set is
+  `E_SDK_STORAGE_FAILED`, `E_SDK_IDENTITY_FAILED`, `E_SDK_INTERNAL`, `E_SDK_UNKNOWN_CODE`.
+  Only in 0.5.0 with a factory, §4.7 adds `E_SDK_TRANSPORT_UNAVAILABLE` for its guarded
+  `FAILED_NOT_ACCEPTED` decision. `E_SDK_PROFILE_VIOLATION` is never an operational last code.
 
 ### 4.6 Retention, continuations, cancel and shutdown
 
@@ -180,11 +299,96 @@ The M3-LISTENER exception to the preceding shutdown/continuation rules is limite
 
 For M3-INVITE, shutdown step (1) also marks every invitation stopped and freezes each independent relay set (S2 and S6/S7 where present), without shortening its connection phase or clearing its timers. Waits end at the next frame/timer callback; no subsequent port call begins and a settling call's value is discarded. Step (2) does not await invitations. Step (4), after all lost-item events, disposes invitation sets concurrently with delivery disposal; each method resolves `E_SDK_CLIENT_STOPPED`, then shutdown resolves. A late successful join leaves caller session state; no rollback is promised.
 
+### 4.7 Transport budget and attempt settlement
+
+This section applies to a client whose `transport.socketFactory` is present: mandatory in the Tor
+profile, optional in the direct profile (interface §4.4). A client without a factory keeps its
+historical cycle and its historical retry-or-fail decision unchanged.
+
+Public factory wiring constructs real `RelayPool` instances with the `socketTransport` seam,
+profile and timeout (interface §4.4). The distinct `transport.create` override returns fake pools
+for in-process tests only; it is unreachable through public wiring and mutually exclusive with
+`socketTransport`. Constructing a real pool with the socket seam is not invoking the fake override.
+
+The budget is per relay set and per endpoint, counted in consecutive transport failures of attempts
+started in operation, with the resets, the neutral cases and the immediate structural exhaustion of
+§4.3. Two phases exist for one relay set: the initial connection phase, which makes one attempt per
+endpoint and replaces nothing, and operation, for that set's lifetime. `state.losses` remains the
+backoff bookkeeping only and is distinct from this budget and from `maxAttempts`.
+
+The historical outbox cycle is preserved: the first attempt runs in a microtask after `QUEUED`, a
+retry runs when its backoff falls due, and each attempt starts and increments `attempts` even when
+every endpoint has exhausted its transport budget. No waiting state is added, no attempt is suspended
+until a reopening, and `QUEUED` is neither a synchronous refusal nor a promise to remain pending
+until the deadline. The third transport loss does not by itself make an in-flight delivery terminal
+and does not by itself advance that attempt's settlement.
+
+**Attempt settlement.** The one new decision point is `onAttemptSettled(item, attempt)`, evaluated
+for the still-current delivery's attempt that has no acceptance.
+
+1. Apply the historical stop, attempt-identity and `IN_FLIGHT` state checks first: a cancellation or
+   an acceptance that already changed the state excludes the new decision.
+2. Evaluate, without calling any external port, whether every endpoint is transport-exhausted. If it
+   is not, run the historical retry-or-fail decision unchanged: even with `maxAttempts` exhausted, no
+   new clock reading and no containment guard is taken, and the historical failure with
+   `lastCode: null` and its precedence are preserved.
+3. If every endpoint is exhausted, use the new branch. Read the clock only under the G3 containment
+   guard, before **and** after every access to the configured clock: containment already present, or
+   occurring during the access, stops the decision with no new code and no new transition, and the
+   historical deadline remains applicable. After each access, and before interpreting any reading or
+   fault, recheck the attempt, the state and the budgets: an acceptance or a cancellation stays
+   preserved, and if **at least one endpoint is not exhausted at that check** the historical
+   retry-or-fail decision runs instead. An intermediate reset alone is not enough, because a budget
+   may have exhausted again before the recheck.
+4. A failed or invalid reading is an `E_SDK_INTERNAL` fault; a valid reading at or after `deadlineAt`
+   is the historical deadline with `lastCode: null`, which takes precedence.
+5. Only when the same delivery is still `IN_FLIGHT` without acceptances, the clock reading is valid
+   and before `deadlineAt`, and every endpoint is still exhausted, is the condition necessary and
+   sufficient for `FAILED_NOT_ACCEPTED` with `lastCode: 'E_SDK_TRANSPORT_UNAVAILABLE'`, even with
+   `maxAttempts` and deadline remaining.
+
+**Settlement edge cases.** A contained client with exhausted delivery attempts follows the
+historical immediate `lastCode: null` branch when at least one endpoint is not transport-exhausted;
+when all are exhausted the new branch stops under containment and leaves the historical deadline
+to decide, also with null. Both preserve the no-frame rule. An acceptance that changes state inside
+a clock call is tested through a fake publication seam: the real relay set has already settled all
+outcomes at its settlement callback and cannot produce that particular reentrant acceptance.
+A reentrant `cancel` call whose storage write is still pending has not yet changed `IN_FLIGHT`:
+if all new-branch preconditions still hold, transport failure commits first and the later cancel
+returns `E_SDK_DELIVERY_TERMINAL`. Only a cancellation already committed to state excludes the
+decision. These are future implementation checks, not executions performed by this document.
+
+**Socket ownership and the closing order.** In a factory client the SDK owns each socket from the factory
+return, including while it is still connecting, and closes it through `close()` in every `readyState`; a
+socket that never opened is closed like any other. The order is cancel first, then close, then await the
+release confirmation for at most `L`, then dispose, with the reserve `R_clean` after `L` inside the same `P`
+(`C-DLV` §3). The wait for a connection attempt to settle is bounded by the profile's
+`connectTimeoutMs` in a factory client, which in the Tor profile reaches 120 000 ms, and by the
+historical maximum 10 000 ms only in DIRECT without a factory. A missing release confirmation by
+the end of the reserve is recorded in the delivery diagnostics of the attempt and is never a public
+event, a persisted record or a result code; the SDK disposes its own state regardless. This order
+applies to failed start, shutdown cleanup, retirement, replacement and orphan cleanup, including
+CONNECTING sockets. Cancellation/outcome ownership is registered before calling the factory and
+survives detach; a returned orphan is cancelled and closed immediately. Confirmation wait `L`,
+force-close at its expiry, reserve `R_clean`, then disposal are all inside `Q` (§3). The final send
+guard of §5.3 checks containment, freeze, disposal and socket cancellation after all external
+getters, including on-open re-emission of stored subscriptions, so those paths emit zero `REQ`
+after freeze/disposal. Useful shutdown sockets are retained only for the permitted S6 receipt drain.
+
+The historical branch keeps its backoff past the deadline with `lastCode: null`. Acceptances already
+obtained are preserved in both `receiptMode` values, and a positive outcome or
+`RELAY_ACCEPTED_AWAITING_RECEIPT` is never converted into a transport error. Reopenings continue
+through the factory with backoff after exhaustion, without a new `send` or `start`: a useful opening
+before the decision point resets the budget and can serve a still-admitted delivery, and after that
+point it does not resurrect a terminal delivery. No attempt is suspended and no terminal delivery is
+resurrected. The client stays `RUNNING` and no new lifecycle event is emitted.
+
+
 ## 5. Parallel multi-relay publish and subscribe
 
 ### 5.1 One `RelayPool` per relay, replaced after loss
 
-The delivery layer uses `RelayPool` from `styx-js/src/transport/nostr-transport.js`, unchanged, as interface §9 allows, and no other transport export. At any time it holds **at most one current `RelayPool` per configured relay**, each constructed with a one-element URL list (a relay has no current pool between the retirement of its pool and the preparation of the next one, §5.2), so that every publication, subscription, timeout and outcome is per relay and no relay's state can delay another's.
+The delivery layer uses `RelayPool` from `styx-js/src/transport/nostr-transport.js` and no other transport export. The separately authorized profile implementation supplies real pools with the socket seam, profile and timeout; `transport.create` remains a fake-only override. At any time the layer holds **at most one current `RelayPool` per configured relay**, each constructed with a one-element URL list (no current pool between retirement and replacement, §5.2), so every publication, subscription, timeout and outcome is per relay and no relay's state delays another's.
 
 A relay's pool is never reconnected. After its connection is lost or its connection attempt fails, it is retired and replaced by a new pool (§5.2). `RelayPool` handles the close of a socket by deleting that URL's entry from its own connection map; replacing the pool confines a late close of an old socket to the retired pool, so it cannot remove a newer socket from the map that `dispose()` closes.
 
@@ -192,15 +396,66 @@ Each pool is prepared, before it connects, in this order: the SDK calls its `dis
 
 ### 5.2 Connection, supervision and reconnection
 
-- `start()` runs in this order: `storage.list()`, whose result is checked in this order: a value that is not an array is a malformed value (`E_SDK_STORAGE_FAILED`); then, before any shape check, an element that is a plain object and has a value outside a closed set of the interface in any closed slot it carries (its `state`, interface §6.1; its `receiptMode`, interface §4.1; its `lastCode`, which is `null` or a result code of interface §5.2; or the `outcome` of any `relayOutcomes` entry, interface §6.3) is `E_SDK_UNKNOWN_CODE` (interface §5.3), whatever its other fields; then an element that is not a plain object with exactly the field names of the record of §6.4 is a malformed value (`E_SDK_STORAGE_FAILED`); these checks run before the emptiness rule, synchronously, in two ordered passes over the listed array (first the closed slots of every element, then the shape of every element, each pass stopping at its first failure), which read each element and each `relayOutcomes` entry it carries a bounded number of times, so their cost grows linearly with the listed data: there is no paging and no length bound, because a bound would change the code returned for an out-of-set value beyond it, and a caller whose store lists many records pays that cost at each `start()` before the result; any other non-empty array is `E_SDK_STORAGE_NOT_EMPTY`; only an empty array lets `start()` continue; `identity.getPublicKey()` (anything other than a lowercase 64-hex string is `E_SDK_IDENTITY_FAILED`), cached for the client's lifetime; preparing one pool per relay (§5.1); the connection phase. Each port call is bounded by the port-call timeout.
-- The connection phase calls `connectAll()` on every pool in parallel. A pool's connection attempt is in progress until its `connectAll()` promise settles; in the existing code it resolves with the number of relays connected and does not reject, and the SDK treats a resolution with `0` or a rejection alike as a failed connection of that relay, handled as below. The phase ends `perRelayTimeoutMs` after it begins, measured on the clock port with a host `setTimeout` backstop of the same delay; interface §4.2 requires it to end no later than that, and this document fixes the end at that bound, also when every attempt has settled earlier, so that `connectedRelays` is always counted at the same point. A pool counts as connected when its `healthCheck()` reports the relay connected. The phase end and `RelayPool`'s own timeout run on different clocks: the phase ends on the clock port (or its host backstop), which interface §8.4 lets advance independently of host time, while `RelayPool` settles each connection attempt with its own fixed 10 000 ms host timer. So a connection attempt can still be in progress when the phase ends, and the SDK keeps tracking it until its `connectAll()` promise settles (at most 10 000 ms of host time after it began, whatever the clock port does). Such a late connection never joins the completed phase: it does not count in `connectedRelays` and does not change the result of `start()`. If `start()` succeeded, the pool stays the relay's current pool; when its attempt settles connected, the relay is connected from then on and the supervision rules below apply; when it settles without a connection, the relay takes the replacement path below. If `start()` fails, the pool is disposed when its attempt has settled, as the next item states.
-- `start()` succeeds when at least one pool is connected at the end of the phase, and on success it emits `CLIENT_STATE_CHANGED` with `RUNNING` and resolves at that moment, so `connectedRelays` is the number connected when it resolves (interface §4.2), counted at the phase end. If none is, `start()` returns `E_SDK_NO_RELAY_AVAILABLE`. The connection phase ends at `perRelayTimeoutMs` on the clock port, with its host backstop (interface §4.2); that bound is unaffected by the cleanup below. The cleanup that interface §4.2 requires before a failed `start()` resolves has its own host-time bound: before any failed `start()` resolves, it waits until every connection attempt it began has settled, because `RelayPool` exposes a socket only once it opens and the SDK cannot close a socket that is still connecting (`dispose()` would miss it, and it could open afterwards). `RelayPool` settles each attempt with its own fixed 10 000 ms host timer, and the attempts begin when the phase begins, so this wait ends no later than 10 000 ms of host time after the phase began, which is less than one per-relay timeout of host time (§3), whatever the clock port does. A failed `start()` therefore never waits longer than one per-relay timeout of host time on a relay that hangs (interface §4.2). It then calls `dispose()` on every pool, clears every timer and discards the cached public key, so no connection, subscription, timer or cached key survives and a later `start()` begins from scratch.
-- While the client is `RUNNING`, the SDK reads every current pool's `healthCheck()` every relay supervision interval (1 000 ms, on the clock port) and whenever `publish` returns `0`. A pool that is not connected and has no connection attempt in progress is retired at once with `dispose()`. After the relay's k-th consecutive failed or lost connection, its new pool is prepared (§5.1) and connected with `connectAll()` after `delay(k, u)` of §4.3 (500 ms to 29 999 ms). If `random.nextUint32()` returns an invalid value here, that is `E_SDK_INTERNAL` for this reconnection delay (interface §8.4), but no item and no method result depends on it, so the code has no surface: no item changes state, the SDK uses the largest delay of that step, `base(k) − 1` ms, for this reconnection try, and draws again for the next one. A successful connection resets k. Connection tries are not outbound items and have no attempt count; they stop at `shutdown()`. Reconnection is best effort and makes no claim when the clock port's timers do not fire.
+For DIRECT without a factory, the historical definitions remain explicit: an attempt is in
+progress until `connectAll()` settles; resolution with `0` and rejection both mean connection
+failure. At phase end connected means `healthCheck()` reports connected, not merely a previous
+positive count. A failed late settlement after successful start takes the same retirement and
+replacement path as an ordinary failed connection. These clauses do not introduce a host timer
+or change the historical no-factory lifecycle bounds.
+
+- In 0.5.0 Tor, `start()` checks managed containment after the client-state check and again after
+  untrusted port/recovery calls, before preparing a relay set or catch-up and before start success.
+  This does not shorten the initial phase. Containment yields
+  `E_SDK_SESSION_FAILED` and a readable archive: already-contained input before relay-set/catch-up
+  preparation has zero total factory/socket/REQ calls; detection later in the initial phase or
+  before success permits no new such call after detection and invokes bounded failed-start cleanup
+  of existing resources. Earlier active calls are not retrospectively zero. This is not a
+  new start condition in 0.4.0 or DIRECT; interface §5.4 owns those per-version surfaces.
+- `start()` runs in this order: `storage.list()`, whose result is checked in this order: a value that is not an array is a malformed value (`E_SDK_STORAGE_FAILED`); then, before any shape check, an element that is a plain object and has a value outside a closed set of the interface in any closed slot it carries (its `state`, interface §6.1; its `receiptMode`, interface §4.1; its stored `lastCode`, using interface §5.3's exact slot/operation set for the selected client version, distinct from emitted delivery `lastCodes`; or the `outcome` of any `relayOutcomes` entry, interface §6.3) is `E_SDK_UNKNOWN_CODE` (interface §5.3), whatever its other fields; then an element that is not a plain object with exactly the field names of the record of §6.4 is a malformed value (`E_SDK_STORAGE_FAILED`); these checks run before the emptiness rule, synchronously, in two ordered passes over the listed array (first the closed slots of every element, then the shape of every element, each pass stopping at its first failure), which read each element and each `relayOutcomes` entry it carries a bounded number of times, so their cost grows linearly with the listed data: there is no paging and no length bound, because a bound would change the code returned for an out-of-set value beyond it, and a caller whose store lists many records pays that cost at each `start()` before the result; any other non-empty array is `E_SDK_STORAGE_NOT_EMPTY`; only an empty array lets `start()` continue; `identity.getPublicKey()` (anything other than a lowercase 64-hex string is `E_SDK_IDENTITY_FAILED`), cached for the client's lifetime; preparing one pool per relay (§5.1); the connection phase. Each port call is bounded by the port-call timeout.
+- The connection phase calls `connectAll()` on every real pool in parallel. Its result is a count;
+  the internal relay-set `start` returns exactly `{ connectedRelays }`, and the SDK wraps that count
+  as interface §4.2's public success value `{ clientState: 'RUNNING', connectedRelays }`. The phase
+  ends at `T` on the configured clock with a same-delay host backstop, even after rapid success or
+  failure. At that instant it takes an immutable connected count. Factory attempts have their own
+  host connection timer `C` (DIRECT 1000–10000 ms, Tor 10000–120000 ms). The historical DIRECT
+  no-factory connection-settlement allowance is at most 10000 ms. These host timers and the injected
+  phase clock can advance independently, so a phase may end while an attempt is still CONNECTING.
+  Such an endpoint neither counts as connected nor as a transport failure. After successful start,
+  its later opening is usable without changing the returned count; its later ordinary failure
+  remains attributed to the initial phase and consumes zero operational budget. After failed start,
+  a factory socket is cancelled/closed immediately under §5.5, without waiting for it to open.
+- `start()` succeeds with at least one connected pool at phase end, emits `CLIENT_STATE_CHANGED`
+  with `RUNNING` and returns the interface success envelope. With zero, interface §5.5 governs:
+  a 0.5.0 factory client returns `E_SDK_TRANSPORT_UNAVAILABLE` only when every initial endpoint result
+  is transport-class (including structural refusal); mixed, unknown or still-connecting results
+  return `E_SDK_NO_RELAY_AVAILABLE`. Without a factory every zero-connection result stays historical.
+  This decision does not consult the operational three-failure counters. Before failure resolves,
+  cleanup follows §5.5 and §3's lifecycle-bound table. A factory path cancels, closes even CONNECTING,
+  awaits release confirmation within `L`, uses `R_clean` and disposes. The no-factory path retains
+  the historical wait for connection settlement before disposal. Both clear timers/subscriptions
+  and the cached key, return to `CREATED`, and permit a fresh start; cleanup adds no new result code.
+- While the client is `RUNNING`, the SDK reads every current pool's `healthCheck()` every relay supervision interval (1 000 ms, on the clock port) and whenever `publish` returns `0`. A pool that is not connected and has no connection attempt in progress is retired at once; a factory pool follows §5.5 cancellation/close/confirmation/reserve before disposal, while a no-factory pool keeps historical disposal. After the relay's k-th consecutive failed or lost connection, its new pool is prepared (§5.1) and connected with `connectAll()` after `delay(k, u)` of §4.3 (500 ms to 29 999 ms). If `random.nextUint32()` returns an invalid value here, that is `E_SDK_INTERNAL` for this reconnection delay (interface §8.4), but no item and no method result depends on it, so the code has no surface: no item changes state, the SDK uses the largest delay of that step, `base(k) − 1` ms, for this reconnection try, and draws again for the next one. A successful connection resets k. Connection tries are not outbound items and have no attempt count; they stop at `shutdown()`. DIRECT reconnection remains best effort on the clock port; Tor adds only the two operational backstops below.
+- **Host timers in the Tor profile.** Tor containment supervision covers each live set from its
+  creation, including an opening invitation or a start still in CREATED, without shortening the
+  initial phase. The ordinary supervision read and the due reconnection callback carry a host
+  `setTimeout` backstop of the
+  same delay, exactly as the deadline, the attempt timeout and the connection phase already do, so an
+  injected clock that accepts a timer and never executes it cannot indefinitely withhold a due
+  callback. If the proxy is restored, the session remains live and the host event loop runs, a useful
+  reopening can occur without a new send/start. The scope of this backstop is deliberately limited to those two steps:
+  the catch-up re-request of §5.4, the periodic receive-state pass and the redelivery pass of §7.4 remain
+  clock-port only, as §3 and §4.5 fix them, and the receipt drain of §7.2 already carries its own host
+  timer from §3. The direct profile keeps its existing clock-port-only behaviour and its existing
+  nominal intervals, which this paragraph does not change. A late stale backstop never opens a duplicate
+  pool: it acts only if the relay is still awaiting that reconnection. The nominal supervision interval
+  remains 1 000 ms and the catch-up interval remains 10 000 ms; a blocked event loop or a suspended
+  process can still delay any of them, so the nominal period is not an absolute bound on the reaction
+  time.
 
 ### 5.3 Publish and per-relay outcomes
 
 - For each attempt and each relay, the SDK sets that relay's outcome to `PENDING`, unless it is already `ACCEPTED` for this item, and calls `publish(event)` on that relay's current pool, if it has one. `publish` returns `0` when the pool has no open connection; a relay with no current pool is handled as if `publish` had returned `0`, without a call. Then:
-  - the relay stays `PENDING`, whatever the reason (a stalled WebSocket handshake, a refused connection, a lost connection waiting for its replacement, or a connection attempt that settled before `start()` ended). `RelayPool` reports a refused connection and its own 10 000 ms timeout of a stalled handshake alike, as a resolution of `connectAll()` with `0`, so the SDK cannot tell a hung relay from an unreachable one before publication and treats both as hanging;
+  - the relay stays `PENDING`, whether the handshake stalled, was refused, or awaits replacement. The no-factory path historically reduces connection failures/timeouts to `connectAll()` returning `0`; a factory path additionally preserves the typed cause and separate transport outcome below. Neither channel alone changes the five per-delivery relay outcomes or settles the delivery attempt;
   - if a connection to that relay opens before the attempt timeout, the relay is still `PENDING` in this attempt, the client is still `RUNNING`, the item is still `IN_FLIGHT` in this same attempt and its deadline has not passed, the SDK calls `publish(event)` on it once and the outcome follows the rules below; otherwise it publishes nothing on it;
   - a relay still `PENDING` at the attempt timeout becomes `TIMED_OUT`, as for any relay that hangs (interface §6.3).
 - `UNREACHABLE` is set only for a relay on which `publish` returned `1` in this attempt and whose connection was then lost (its pool's `healthCheck()` no longer reports it connected, read at the next relay supervision interval or `publish` of §5.2) before any matching `OK` frame. A relay that keeps its connection open and never answers is `TIMED_OUT`, never `UNREACHABLE`. A relay that is `UNREACHABLE` in an attempt stays so for that attempt, and the SDK does not publish on its replacement connection until the next attempt, which publishes the same event again.
@@ -210,6 +465,103 @@ Each pool is prepared, before it connects, in this order: the SDK calls its `dis
 - `relayOutcomes` in a snapshot holds, per configured relay in `config.relays` order, the outcome of the latest attempt for that relay. Every entry is `PENDING` at admission. The entries of an attempt keep settling by the rules above until its attempt timeout fires; once the item is `FAILED_NOT_ACCEPTED` or `CANCELLED`, `OK` frames for it are ignored and the only remaining change is `PENDING` → `TIMED_OUT` at the attempt timeout, so such an item never shows a relay `ACCEPTED` that it did not record before its terminal state (interface §6.1 defines `FAILED_NOT_ACCEPTED` as reached before any relay acknowledgement); in the other terminal states except `LOST_ON_SHUTDOWN` (a success state or `FAILED_NO_RECEIPT`) an acceptance was already recorded, and `OK` frames keep settling the other relays' entries until the attempt timeout, so a hung relay is always reported as `TIMED_OUT` after its per-relay timeout (interface §6.3); then they stay unchanged. Each `getDelivery` call returns a fresh frozen snapshot, and a snapshot already returned never changes; this settling is the only difference that later snapshots of a terminal item can show, and it never changes `state`, `terminal` or `lastCode`. An item that becomes terminal before its first publication phase begins, so that no attempt timeout was ever armed for it (a first-attempt signing failure, a deadline, `cancel` or fault reached before the first publication phase, or a residual item after a failed `put` and a failed cleanup), keeps every entry `PENDING`, which then means only that its publication never began. Once a publication phase has begun, its attempt timeout stays armed whatever `publish` returned (a `publish` that returns `0` sends nothing but still leaves the relay `PENDING`), and the entries still `PENDING` become `TIMED_OUT` when it elapses, also if the item became terminal meanwhile. Apart from that case, the single exception is `shutdown()`, which interface §4.2 requires to clear every timer: it freezes every relay outcome synchronously at the call (§4.6 step 1), and entries of an attempt still in progress at the call keep `PENDING`. That relay's per-relay timeout has then not elapsed while the client ran, so interface §6.3 (`TIMED_OUT` after the per-relay timeout) has not yet applied to it; `PENDING` means only that the client stopped first. This is not a change to interface §6.3: that rule applies once a relay's per-relay timeout has elapsed, which did not happen while the client ran, and the timer clearing that interface §4.2 requires at `shutdown()` makes any later settling impossible. The snapshot is immutable from then on.
 - Relay outcomes never change an item's state except the first `ACCEPTED` of an item in `IN_FLIGHT`, as §4.3 states.
 - An `OK` frame that arrives after its relay's outcome for the latest attempt has settled (for example after `TIMED_OUT`) is ignored. A relay acknowledgement counts only when the SDK records it; an ignored late acknowledgement is not recorded. The next attempt, if any, republishes the same event, and a relay that already holds it may answer again (`duplicate:` counts as `ACCEPTED`) or not, in which case §5.3 applies as to any publication. If no attempt follows, the item can end in `FAILED_NOT_ACCEPTED`, which interface §6.1 defines as not meaning that no relay received the bytes.
+**Fail-closed obligations and the send guard (Tor profile, and the direct profile with a factory).**
+A relay socket is created only through the factory of interface §4.4, and the obligation table is
+binding point by point:
+
+| Point | Obligation |
+| --- | --- |
+| First delivery socket and the independent invitation set | the factory only, with the identical profile and rules |
+| Replacement, backoff and orphan handling | the factory is propagated to every pool; a refusal is handled during the connection phase and not only at pool creation |
+| Pool reconnection | disabled for an injected socket for its entire lifetime; the relay set is the only reconnection level and no retry happens inside the initial phase |
+| Receive state and catch-up | no networking beyond the relay-set subscriptions |
+| Freeze and dispose | cancellation/outcome ownership is registered before the factory call and survives detach/retirement; abandoned sockets follow cancel, close, confirmation within `L`, reserve `R_clean`, dispose (§5.5) |
+| Last publication | after all external getters, the last guard checks G3 containment, set freeze/disposal and socket cancellation immediately before each captured socket `send`; only the bounded S6 drain may send while frozen |
+
+Freeze and dispose emit no `REQ`. An orderly shutdown preserves useful sockets while draining the
+receipts G3 allows, and cancels attempts in progress instead of closing useful connections
+indiscriminately. The guard covers every socket send, including a subscription `REQ`, a
+re-subscription request, a request re-emitted from a stored subscription when a connection opens, and
+the receipt drain; the conforming tests count explicitly zero `REQ` frames after a freeze or a
+disposal. The drain is never suppressed while G3 permits it. A positive retry reuses only the
+complete event already in memory, byte-identically, under the existing attempt and expiry checks, and
+never re-encrypts, re-signs, re-nonces, re-timestamps or re-receipts. A live session that is not
+contained may still open in order to receive.
+
+**Final send guard.** Capture the callable `send` and read `readyState`, and complete every other
+external access needed for the frame, before the final guard. Then, without another external getter
+or callback between guard and invocation, require: no managed containment; no set/pool disposal;
+no cancellation of that socket or its owning attempt; and no frozen set for any ordinary frame.
+This applies separately to immediate/late EVENT publication, subscribe/resubscribe `REQ`, and
+`onopen` sending stored subscriptions, including replacement pools. A getter that freezes, disposes,
+cancels or revokes the owner must result in zero frames, even if it returned OPEN and a callable.
+The sole freeze exception is the already-authorized S6 owed-receipt drain: while its host bound and
+G3 allow it, it may use a still-useful uncancelled socket before disposal. It never emits a REQ,
+opens a socket or bypasses containment/cancellation/disposal. No new fallback is introduced.
+
+Environment proxy variables (`ALL_PROXY`, `HTTP_PROXY`, `HTTPS_PROXY`), redirects, discovery, NIP-05,
+electronic mail, WebRTC and push are forbidden as fallbacks, and no library may choose another
+constructor when a dependency is missing. When the factory is absent, refuses or fails, the covered
+path takes no other route.
+
+**Cause channel, endpoint outcome and aggregation (factory clients).** For a factory client the
+transport cause is the own data property `transportCause` of the socket's `onerror` or `onclose`
+event, not a string
+inferred from a message: its closed set is `PROXY_UNREACHABLE`, `PROXY_REFUSED`,
+`TARGET_UNREACHABLE`, `TLS_FAILED`, `UPGRADE_REFUSED` and `CANCELLED`. `PROXY_UNREACHABLE`,
+`PROXY_REFUSED` and `TLS_FAILED` are transport-class; `TARGET_UNREACHABLE` and `UPGRADE_REFUSED` are
+relay-class and consume no transport budget. An absent/unknown cause is relay-class and neutral
+both before and after `onopen`, including an untyped post-open close. Only cancellation initiated
+by the SDK, latched before abort/close, suppresses an outcome and budget consumption; an unsolicited
+`CANCELLED` event is neutral and produces `TRANSPORT_NEUTRAL`. Precedence is the SDK cancellation
+latch, a recognized explicit cause, then timeout; a timeout alone has no classified transport cause
+and is neutral. Record a failure before cleanup; cleanup `close()` neither overwrites that recorded
+cause/outcome nor emits a second one. `TLS_FAILED` exists only on a `wss`
+endpoint, and an upgrade refusal after the tunnel is not a broken proxy.
+
+**Owned internal outcome contract.** This clause owns the ephemeral closed notice
+`{ endpoint, relayOutcome, transportOutcome }` and the internal callback
+`onEndpointOutcome(endpoint, relayOutcome, transportOutcome)`. `endpoint` is a frozen closed object
+`{ relayIndex, relayUrl, purpose, phase }`: configured index, profile-specific URL identity
+(interface §4.4), `DELIVERY`/`INVITE`, and `INITIAL`/`OPERATION` captured when the socket attempt
+starts. `relayOutcome` is from the unchanged five-value set; opening reports `PENDING`, a failed
+connection reports `UNREACHABLE`. This callback classification does not write a delivery item's
+`relayOutcomes`: only the publication rules above do that. `transportOutcome` is exactly one of:
+
+| Producer | `transportOutcome` | Operational budget effect |
+| --- | --- | --- |
+| Useful opening | `TRANSPORT_OPENED` | reset counter and exhaustion |
+| Ordinary transport-class failure of an INITIAL attempt | `TRANSPORT_FAILURE` | no operational increment, even when reported late |
+| First/second consecutive transport-class failure of an OPERATION attempt | `TRANSPORT_FAILURE` | increment to one/two |
+| Third or later consecutive transport-class failure of an OPERATION attempt | `TRANSPORT_EXHAUSTED` | saturate at three and mark exhausted |
+| Structural factory refusal in either phase | `TRANSPORT_EXHAUSTED` | immediate exhaustion, retained across phase change |
+| Explicit `TARGET_UNREACHABLE` or `UPGRADE_REFUSED` | `TRANSPORT_RESET` | reset counter and exhaustion |
+| Absent/unknown cause, untyped post-open close, unsolicited `CANCELLED` | `TRANSPORT_NEUTRAL` | neither increment nor reset |
+| SDK-initiated cancellation | no notice or callback | no outcome or consumption |
+
+SDK cancellation has no producer of an outcome. The five
+transport values are internal observations, separate from relay publication results, backoff losses
+and delivery attempts. The relay set owns the budget update and callback, retaining registrations
+before factory invocation and after detach/retirement. It reports an opening and each later settled
+loss once, coalescing `onerror`/`onclose` for the same failure. It reports initial results before
+disposal even with zero connected endpoints. The three cause-preserving hops are event→pool,
+pool→relay set→client, and relay set→outbox. Neither the notice nor `transportOutcome` is added to
+a public event, result envelope, storage record or the five relay outcomes.
+
+The internal relay-set `start` success remains exactly `{ connectedRelays }`; public SDK `start()`
+returns `{ ok: true, value: { clientState: 'RUNNING', connectedRelays } }` (interface §4.2).
+
+Aggregation is order-independent. For `start()` and for an invitation operation, the result is
+`E_SDK_TRANSPORT_UNAVAILABLE` only when zero relays connected **and** every endpoint failed for
+transport; a mixed outcome, whatever the callback order, is the historical
+`E_SDK_NO_RELAY_AVAILABLE`; at least one connected relay is a successful start. `connectedRelays` is
+the immutable snapshot at the end of the initial phase, and an endpoint still connecting at that
+moment is not a transport failure: if its set survives, a late initial opening is usable without
+changing the result already returned. This initial aggregation is distinct from the delivery-attempt
+settlement of §4.7: initial connection results classify the phase, while operational socket
+attempts update its separate consecutive-failure counters. Interface §5.5 is the single public
+condition/code/surface table; one endpoint failure never unconditionally dictates a method code.
+
 
 ### 5.4 Subscribe
 
@@ -223,6 +575,11 @@ S7 adds the synchronous option `subscriptionSince(relayIndex)` to the relay set:
 
 **With `ports.receiveState`** (interface §8.5) the following replaces the cursor rules above; the catch-up timer, the re-request rule and S7 are unchanged.
 
+For Tor, cursor writes and loaded-cursor membership use the canonical endpoint identity of
+interface §4.6/§8.5; for DIRECT they use the exact configured string. The public
+`RECEIVE_STATE_CLOCK_SKEW.relay` remains the current configured string in either profile. An
+explicit versus omitted Tor default port changes neither stored key nor loaded membership.
+
 - *Subscription ids.* The unchanged `RelayPool` exposes no `CLOSE`, so the catch-up generation is per pool: every pool of a relay, the first and each replacement, gets a fresh id `<base>.<n>`, where `<base>` is the client's `s`-prefixed id above and `n` counts from 1 the pools prepared for that relay in this client run. That id is used for the pool's first `REQ`, every re-request on it and the matching of its inbound `EVENT`, `EOSE` and `CLOSED` frames; a late `EOSE` or frame carrying another id has no effect. The relay set reads it through the option S8 `subscriptionIdFor(relayIndex)`, called when a pool is prepared, before its issue notice; a throw or a return that is not a non-empty string of at most 64 characters keeps `<base>`. The option `onRelayConnected(relayIndex)` is called when a pool's connection attempt settles connected; its throw is ignored.
 - *Issue and `since`.* Each issue notice (initial, replacement or periodic) records the issue time `floor(clock.now() / 1000)` as outstanding on the current pool; an invalid clock reading records nothing and the request has no `since`. A cursor, loaded or committed in this run, with `syncedUntil > floor(clock.now() / 1000)` at an issue is treated as absent from then on: the request has no `since`, the value is not reused, the next complete barrier replaces it even when lower, and `RECEIVE_STATE_CLOCK_SKEW` is emitted once per relay per run. Otherwise `since = max(0, syncedUntil − 120)`, also on the first `REQ` of the first pool; no cursor is derived from `created_at` or any other `EVENT` field. The rule decides the filter actually sent, including the explicit `since` passed to S7 `resubscribe`. A local clock running ahead while requests are issued remains a limit: the cursor it produces is corrected at the first request issued after the clock returns.
 - *Barrier.* Every inbound `EVENT` frame is counted per relay **before** the volatile queue of §7.1, including live frames after `EOSE`. Each counted frame is later accounted as staged, durably seen, invalid, a receipt, or not admitted because `isKnownSender` returned `false`, or as a failure: a queue drop, a failed or timed-out `isKnownSender`, a failed or uncertain `stage`, a refused or uncertain `commit`, an admission refused at a quota, or a frame received while the receive state is paused or frozen. A failure tied to a known event id is cleared only once that id has later been accounted as staged, durably seen or not admitted, or its entry committed or its uncertain commit resolved; an invalid copy does not clear it (precision of #556 §9: an invalid copy carrying the id does not show that the authentic event with that id is invalid, so the failure holds until a valid copy is accounted or the run ends); a failure whose event cannot be identified blocks cursor commits for that relay for the rest of the client run. At most 4 096 distinct failed event ids are kept per relay (§3): a failure that would add a 4 097th clears the kept ids and, like a failure whose event cannot be identified, blocks cursor commits for that relay for the rest of the client run, whatever is accounted later. A later `EOSE` or clean pool never clears a failure by itself.
@@ -230,9 +587,33 @@ S7 adds the synchronous option `subscriptionSince(relayIndex)` to the relay set:
 
 ### 5.5 Closing
 
-At `shutdown()` and before a failed `start()` resolves, the SDK waits until every connection attempt of every current pool has settled (at most `RelayPool`'s fixed 10 000 ms connection timeout, enforced by its host timer and shorter than the minimum `perRelayTimeoutMs`; a `shutdown()` that interrupts a `start()` waits for that `start()` first, and the two waits overlap because they concern the same connection attempts), then calls `dispose()` on every current pool; retired pools were disposed when they were retired. `dispose()` calls `close()` on the pool's socket, drops the pool's reference to it and removes its listeners.
+**Every factory client, both profiles.** Failed start, shutdown cleanup, pool retirement,
+replacement and orphan cleanup use one order: latch SDK cancellation and abort the signal; call
+`close()` even on CONNECTING; await genuine resource-release `onclose` for at most `L`; at expiry
+require adapter force-close, retaining `R_clean` for confirmation and local release; then dispose
+SDK/pool state. The owner cancellation/outcome registry is prepared before the factory call and survives
+detach/retirement; actual socket callback slots are installed only after the factory returns. Cleanup of all owned sockets runs concurrently within `Q = L + R_clean`.
+A socket returned after its owner was frozen/disposed/cancelled is an orphan: close it immediately
+under that same bounded protocol and permit no stored-subscription REQ. No failure waits for an
+owned connecting socket to open. Missing confirmation by `Q` is an internal port-defect diagnostic,
+not a new public error/event or stored field, and does not extend an enclosing bound. The core
+cannot release a resource hidden by a nonconforming factory. Orderly shutdown preserves only useful
+sockets for the existing G3-permitted S6 drain; it cancels connecting attempts immediately, then
+applies the same close/confirmation/reserve/disposal protocol to useful sockets after the drain.
 
-In this document a relay connection is closed when the SDK has started the WebSocket closing handshake on it with `close()`, holds no reference to it, and can neither send on it nor receive from it. This is the strongest closure that the unchanged `RelayPool` lets the SDK establish, since `RelayPool` exposes no socket and no close-completion signal. The closing handshake then completes in the WebSocket implementation, which bounds it on its own (the `ws` implementation, for example, destroys the underlying socket after its fixed closing timeout when a relay does not answer the handshake). No claim is made about the time the handshake takes. Because each pool's automatic reconnection was cleared before it connected (§5.1), no pool opens a new connection afterwards. `shutdown()` therefore resolves within the host time of the `start()` or `send` calls already in progress (each bounded as §5.2 and §4.2 state; a `send` in progress takes at most two port-call timeouts, for its `put` and the one `remove`, for its `seal`, or for the one `remove` after a failed `seal`), plus the step-(4) wait for port calls in progress and the parallel `LOST_ON_SHUTDOWN` writes (one port-call timeout each), plus 10 000 ms for connection attempts to settle; in total at most four port-call timeouts plus 10 000 ms of host time beyond a `start()` in progress, plus one receipt drain bound (§3).
+**DIRECT without a factory.** The historical cleanup is retained: wait for current connection
+attempts to settle (at most the historical 10000 ms host allowance, overlapping any start wait),
+then dispose each current pool; retired pools were disposed at retirement. `dispose()` calls
+`close()` on each exposed socket, drops the pool's reference and removes listeners. Here a connection is
+closed when `close()` has started its closing handshake, no SDK reference remains and it can no
+longer send or receive. The historical pool exposes no release-completion signal and no time to
+physical closure is claimed. Its automatic reconnection was disabled before connection (§5.1).
+
+The complete host bounds for both paths and every invitation are §3's lifecycle-bound table.
+`BOUND.dispose = T + P` stays unchanged; factory cleanup fits even at DIRECT's minimum `P = 5500`
+and with `C < P` and late acceptance. These cleanup allowances include release wait and reserve,
+not the old unqualified extra 10000 ms. No successful operation is turned into `E_SDK_INTERNAL`
+merely because release confirmation needs longer than the connection timeout.
 
 Invitation operations each own a relay set, subscription id and phase; they never touch delivery subscriptions or catch-up cursors. Connection follows §5.2. Invite fetch uses `{ kinds: [4743], authors: [invitee] }` until every connected relay sends EOSE or one `perRelayTimeoutMs` elapses; it chooses newest valid `created_at`, lowest id on ties. The connected relays are identified, not counted: they are exactly the relays counted in the operation's own `connectedRelays` at the end of its connection phase (§5.2), and the wait ends early only once each of them has sent an `EOSE` naming the operation's subscription. An `EOSE` from a relay outside that set (one whose connection was lost before the phase end, or whose connection opened only after it) never ends the wait, while a KeyPackage it sends within the wait is still a candidate. The relay set reports that set through the synchronous option S9 `onPhaseConnected(relayIndices)`: it is called once at the end of a successful connection phase, before `start()` resolves and at the same point where `connectedRelays` is counted, with a frozen ascending array of exactly the counted relay indices; it is not called when no relay is connected at the phase end, and its throw is ignored. An invitation operation whose relay set reports a set that is not an ascending array of `config.relays` indices with exactly `connectedRelays` elements ends with `E_SDK_INTERNAL`. A connected relay that sends neither a KeyPackage nor EOSE within that wait does not contribute, nor does an answer that arrives after it: the choice is the newest valid KeyPackage among the answers received within the wait, not a claim that it is the newest one the invitee published. Accept uses `{ kinds: [1059], '#p': [own public key] }` and the explicit inviter. Publication follows §5.3 first acceptance/attempt-timeout, with frozen ascending accepting indices and no delivery item or receipt: it ends as soon as any relay's outcome is `ACCEPTED`, or at the attempt timeout, whichever comes first, and never waits for the other relays once one has accepted. `acceptedRelays` holds the indices whose outcome is `ACCEPTED` when it ends (at least one; one relay's acceptance is enough), so a relay that accepts after that point is not listed; a publication with no `ACCEPTED` outcome at the attempt timeout, or once every relay has settled without one, is `E_SDK_PUBLISH_NOT_ACCEPTED`. The event was already handed to every connected relay when the publication began; ending early disposes the operation's relay set as before (invocation disposal precedes its result). Every phase wait has the same-delay host timer; accept's admission deadline has a `deadlineMs + 1000` host backstop checked before join. Invocation disposal precedes its result. The §5.5 shutdown host bound increases by at most one `perRelayTimeoutMs` and one port-call timeout for invitation connection/port work; the scopes and waits overlap, not serialized per invitation.
 
@@ -273,6 +654,22 @@ A receipt carries no payload, plaintext, ciphertext or reading claim.
 ### 6.4 Item record
 
 The record that the SDK hands to the storage port (`put`, `update`; `remove` receives only the `deliveryId` string, interface §8.1) is a frozen plain object with exactly the fields `deliveryId`, `recipient`, `receiptMode`, `state`, `attempts`, `createdAt`, `deadlineAt`, `lastCode`, `relayOutcomes`, `ciphertext` (`null` in the record that `put` stores at admission, which precedes the seal; then a copy of the sealed bytes; `null` again once the item is terminal) and `event` (`null` until the first attempt signs it, then the signed event of §6.2; `null` again once the item is terminal). The record that `put` stores carries the pre-write reading of §4.2 step 3 as `createdAt` and `deadlineAt`; every later record carries those of the item. The record is opaque to the port and is not a persisted format. The SDK calls `list` only in `start()` (the emptiness check), `put` once at admission, before the seal, `update` after every recorded transition (the `LOST_ON_SHUTDOWN` transitions, recorded at the `shutdown()` call, are written in its step (4)) and for a `cancel` (§4.6), and `remove` only to undo a failed admission, once and, after a `put` that outlived its port-call timeout, once more when that `put` has settled (§4.2); it does not call `get` in this version. Writes for one item are issued in the order its transitions are recorded, except the `cancel` write.
+
+**Versioned last-code representation and rollback.** There is no schema change and no extra field.
+The only new 0.5.0 stored `lastCode` is the ordinary string `E_SDK_TRANSPORT_UNAVAILABLE`, used
+only for §4.7's `FAILED_NOT_ACCEPTED` decision. `E_SDK_PROFILE_VIOLATION` is a constructor result
+and is never stored. Null remains admitted for success and the historical cases of §4.5 in both
+versions; all four historical non-null codes remain admitted. The separate `transportOutcome`
+notice of §5.3 is never stored. This choice retains the closed field list rather than silently
+dropping or reinterpreting a delivery's fault.
+
+A previous 0.4.0 reader must reject the new stored code as `E_SDK_UNKNOWN_CODE`, before the
+nonempty-store rule, without rewrite, reinterpretation or emission. The required proof writes a
+real 0.5.0 record and reads it through the real previous reader after rollback. It is **not
+executed** in this documentation-only change. Static membership checks and reversing the
+documentation delta do not establish that runtime result. The acceptance gate remains open until
+authorized execution or an explicit prospective owner amendment assigns that proof to the relevant
+implementation package; the future real re-read obligation and final acceptance block remain.
 
 ### 6.5 KeyPackage event (kind 4743)
 
@@ -338,6 +735,26 @@ This section applies only with the receive-state port of interface §8.5, to kin
 6. **Emission and acknowledgement.** `READY` entries are emitted and redelivered as interface §7.1 states, with the redelivery pass every 60 000 ms on the clock port while `RUNNING`; `acknowledgeMessage` follows interface §4.2. No ciphertext or plaintext waits in the volatile queue of §7.1.
 7. **Receipts.** A receipt obligation (`receiptsDue`) is committed with an application result whose event carried the `r` tag. It becomes eligible once a reserved listener was invoked with the entry in the current run, or once the entry is acknowledged (which proves an earlier invocation, so a still-due receipt of an acknowledged entry is published after restart). While `RUNNING` and normal, eligible obligations are processed one at a time, in load then commit order, each at most once per run: the SDK builds the receipt of §6.3 with `created_at` from `clock.now()` at that moment and a fresh `n` tag, obtains `identity.sign` (port-call timeout), and publishes it through the relay set's `publish` on the current connected pools. If no pool is connected, or the publication reached no connected current pool, the attempt is deferred, not consumed, and the next connection of a pool wakes it. A signing failure or an unusable clock reading consumes the run's attempt without a publication; a signing failure, refusal or missing `OK true` keeps the obligation in `receiptsDue`; the first observed `OK true` (`ACCEPTED`) of that publication leads to `receiptDone`. During the shutdown drain a receipt being built goes through S6 without waiting for `OK`, and without an observed `OK true` the obligation stays durable. The message is never opened again to build a receipt; duplicate receipts are allowed.
 8. **Shutdown.** At the synchronous call (§4.6 step (1)) no frame is admitted, no candidate, commit, pass or receipt starts, and the periodic and redelivery passes become inert; their timers are cleared in step (4). A commit already issued completes (an uncertain one gets at most its one immediate `resolve`), and the next `load` shows its outcome; every uncommitted entry stays `PENDING`. Step (4) also waits, concurrently with its existing waits and under the same host-time bound as they (two port-call timeouts), until the open unit, the write chain and a receipt in progress have settled; a failed `start()` waits the same way before its cleanup. The §5.5 shutdown bound does not grow; a unit that has not settled within it is abandoned and its entry stays `PENDING` (a commit already issued may still take effect, and the next `load` shows it).
+**Containment and durable receive in the Tor profile.** A managed containment that arrives while a
+client is active revokes the affected work: `send`, `publishKeyPackage`, `invite` and `acceptInvite`
+return the existing `E_SDK_SESSION_FAILED` envelope with zero effects and every preserved obligation,
+including the durable receipt obligation, which is neither consumed nor emitted. The precedence of
+`E_SDK_NOT_STARTED` and `E_SDK_NOT_CONFIGURED` is separate and evaluated first, exactly as interface
+§4.2 fixes it. A Tor-profile `start()` on an already-contained state is rejected **before** the relay
+set is prepared and before any catch-up, with the archive left readable and no cursor committed;
+`E_SDK_ALREADY_STARTED` keeps its own precedence over it.
+
+A managed containment is also observed on every live relay set, and not only through method results: in
+the Tor profile the periodic supervision read of §5.2 evaluates the containment predicate, and a set that
+is contained at that observation is frozen and closed at once, including an invitation set whose connection
+is still opening, with the public client state unchanged and with zero subscription frames after the last
+external access that precedes a send. A live session that is not contained may open in order to receive; no
+receive-only restriction is imposed on an ordinary opening, and receiving is permitted without pending
+outbound work. The welcome path keeps the validation it already has: `validateWelcome(..., { expectedPeer })` is called
+before `joinSession`, with a private copy of the live engine disposed in `finally`, and never a
+restored or restore-derived clone. A credential or welcome that does not match the expected peer
+prevents the authoritative join, and no event is processed between that validation and the join.
+
 
 ## 8. Duplicate handling
 
@@ -369,7 +786,7 @@ Imports stay inside the exact amended interface §9; the only real-engine test e
 - `@noble/curves/secp256k1`: `schnorr`, for `schnorr.verify` of inbound structures only in `styx-js/src/sdk/**`;
 - runtime globals of interface §9, among them `WebSocket` (used only inside `RelayPool`), `setTimeout`, `clearTimeout` and `queueMicrotask`.
 
-No delivery module imports `styx-js/src/storage/**`, `styx-js/src/crypto/**`, `styx-js/src/config/**`, `styx-js/apps/**`, any other transport export (including `NostrTransport`, `OutboxWorker`, `TransportFailover`, `WebRTCTransport`, `BroadcastChannelTransport` and `NostrChatTransport`) or any new dependency.
+Apart from interface §9's exact inherited containment-policy rows, no delivery module imports `styx-js/src/storage/**`, `styx-js/src/crypto/**`, `styx-js/src/config/**`, `styx-js/apps/**`, any other transport export (including `NostrTransport`, `OutboxWorker`, `TransportFailover`, `WebRTCTransport`, `BroadcastChannelTransport` and `NostrChatTransport`) or any new dependency. Interface §9.1 owns the exact reachable closure, cancellation globals and planned hash/HMAC specifiers; this file does not widen that set.
 
 ## 10. Loopback relay test harness requirements (`T-RELAY`)
 
@@ -417,7 +834,8 @@ The JSON below is normative and closed. Prose clarifies but does not widen it. D
   "sdkWireVersion": "styx-m3-sdk/0.3.0-experimental",
   "sdkInterfaceDoc": {
     "path": "docs/architecture/m3/sdk-interface.md",
-    "sha256": "1a92d4988256dccff5158ca5d36783a2c801afc0b23c04a39b31acd582766a88"
+    "sha256": "6cfa50a4e71935f279947647e8d7adce7c325fc5ad8103f91a809a0f2071ad6b",
+    "surfaceAmendment": "the candidate SDK bytes for this change: closed version set, transport profile and per-version codes; inherited authority and provenance citations remain historical"
   },
   "publicSurfaceChanged": true,
   "surfaceAmendment": "M3-RECEIVE-1: interface 0.4.0 (eventId, acknowledgeMessage, config.receive, ports.receiveState, five codes, three event kinds); wire unchanged",
@@ -451,7 +869,55 @@ The JSON below is normative and closed. Prose clarifies but does not widen it. D
       "max": 30000,
       "default": 12000
     },
-    "receiptModeDefault": "RELAY_ACCEPTANCE_ONLY"
+    "receiptModeDefault": "RELAY_ACCEPTANCE_ONLY",
+    "connectTimeoutMs": {
+      "min": 1000,
+      "max": 10000,
+      "default": 10000,
+      "scope": "DIRECT range/default; supplied C controls real-pool timer with or without factory, while historical no-factory formulas retain 10000 upper allowance"
+    },
+    "torProfile": {
+      "noDefaults": true,
+      "mandatory": [
+        "connectTimeoutMs",
+        "perRelayTimeoutMs",
+        "maxAttempts",
+        "deadlineMs"
+      ],
+      "ranges": {
+        "connectTimeoutMs": [
+          10000,
+          120000
+        ],
+        "perRelayTimeoutMs": [
+          15000,
+          180000
+        ],
+        "deadlineMs": [
+          60000,
+          600000
+        ],
+        "maxAttempts": [
+          1,
+          3
+        ]
+      },
+      "constraints": [
+        "connectTimeoutMs < perRelayTimeoutMs",
+        "maxAttempts * perRelayTimeoutMs <= deadlineMs",
+        "deadlineMs >= perRelayTimeoutMs + W"
+      ],
+      "rejection": "E_SDK_INVALID_CONFIG with zero attempts",
+      "designChoice": "not validated by the negative transport report; no value or percentile derived from it",
+      "validatorRules": {
+        "direct": "DIRECT table only: minimum, maximum, default; deadlineMs minimum >= perRelayTimeoutMs maximum",
+        "tor": "Tor ranges independently bounded, numeric fields mandatory with no default; three constraints on each selected configuration; no DIRECT range-extrema check"
+      },
+      "constraintForm": "deadlineMs >= perRelayTimeoutMs + floor(perRelayTimeoutMs / 2), the exact integer form",
+      "acceptInviteBoundary": "minimum admissible constraint-3 configuration still allows a Welcome read before both deadline and KeyPackage expiration to join; C < P late acceptance remains successful through its full cleanup bound",
+      "deadlineMarginMs": "W = floor(perRelayTimeoutMs / 2), Tor only; smallest permitted margin, raises minimum deadline without making fixed-start truncation earlier",
+      "initialPhaseNominalMs": "perRelayTimeoutMs, 15000 to 180000 in Tor; configured clock with historical host backstop; no new early termination"
+    }
   },
   "fixed": {
     "portCallTimeoutMs": "floor(perRelayTimeoutMs / 2)",
@@ -494,7 +960,8 @@ The JSON below is normative and closed. Prose clarifies but does not widen it. D
       "attempts == maxAttempts",
       "clock.now() + delay >= deadlineAt"
     ],
-    "afterAcceptance": "no further attempt; in RECIPIENT_RECEIPT the accepted attempt is the last and ends only at receipt, deadline, fault, cancel or shutdown"
+    "afterAcceptance": "no further attempt; in RECIPIENT_RECEIPT the accepted attempt is the last and ends only at receipt, deadline, fault, cancel or shutdown",
+    "appliesTo": "historical retry-or-fail branch; for factory clients apply section 4.7 before this branch"
   },
   "deadline": {
     "from": "createdAt",
@@ -555,7 +1022,7 @@ The JSON below is normative and closed. Prose clarifies but does not widen it. D
       "sendAfterPut": "completes; admitted item LOST_ON_SHUTDOWN",
       "cancel": "E_SDK_CLIENT_STOPPED after its write settles"
     },
-    "connectionClosed": "close() started, no reference held, no send or receive"
+    "connectionClosed": "DIRECT without factory: close started, no reference/send/receive; factory path: section 5.5 release-confirmation protocol within Q, no resource-release claim for a nonconforming port"
   },
   "queueStates": [
     "QUEUED",
@@ -601,7 +1068,8 @@ The JSON below is normative and closed. Prose clarifies but does not widen it. D
     "E_SDK_STORAGE_FAILED",
     "E_SDK_IDENTITY_FAILED",
     "E_SDK_INTERNAL",
-    "E_SDK_UNKNOWN_CODE"
+    "E_SDK_UNKNOWN_CODE",
+    "E_SDK_TRANSPORT_UNAVAILABLE"
   ],
   "codesUsed": [
     "E_SDK_INVALID_ARGUMENT",
@@ -627,7 +1095,9 @@ The JSON below is normative and closed. Prose clarifies but does not widen it. D
     "E_SDK_RECEIVE_STATE_INCOMPATIBLE",
     "E_SDK_RECEIVE_STATE_CONFLICT",
     "E_SDK_RECEIVE_STATE_CAPACITY",
-    "E_SDK_UNKNOWN_MESSAGE"
+    "E_SDK_UNKNOWN_MESSAGE",
+    "E_SDK_PROFILE_VIOLATION",
+    "E_SDK_TRANSPORT_UNAVAILABLE"
   ],
   "relays": {
     "poolPerRelay": true,
@@ -654,13 +1124,20 @@ The JSON below is normative and closed. Prose clarifies but does not widen it. D
     "startPhaseMs": "perRelayTimeoutMs",
     "reconnectInterval": "delay(k,u) by consecutive failures of that relay",
     "closeWaitsForConnectSettleMs": 10000,
-    "lateConnection": "tracked until connectAll settles (host time); never counts in connectedRelays; after a successful start it becomes the relay connection, after a failed start it is disposed once settled",
+    "lateConnection": "phase-end count immutable; after success late initial opening usable, ordinary initial failure consumes zero operational budget; failed factory start cancels/closes immediately within Q",
     "subscriptionIds": {
       "withoutReceiveState": "one per client: s + 32 lowercase hex",
       "withReceiveState": "<base>.<n> per pool, n counting the pools of that relay from 1; first REQ, re-requests and frame matching",
       "otherIdFrames": "no effect"
     },
-    "reRequestFilter": "decided by the return of its subscriptionSince issue notice, as at pool preparation; the explicit since only without the option"
+    "reRequestFilter": "decided by the return of its subscriptionSince issue notice, as at pool preparation; the explicit since only without the option",
+    "closeWaitsForConnectSettleMsByProfile": {
+      "DIRECT_withoutFactory": "historical maximum 10000 ms host allowance, overlapping connection phase",
+      "DIRECT_withFactory": "connection timer C in 1000..10000; abandonment cancels/closes now with Q cleanup",
+      "TOR_SOCKS5_ONION": "connection timer C in 10000..120000; abandonment cancels/closes now with Q cleanup"
+    },
+    "catchUpTimer": "clock port only, best effort, no host backstop; unchanged in both profiles",
+    "closeWaitsForConnectSettleAppliesTo": "DIRECT without a factory only; a factory abandonment cancels/closes immediately and uses Q, without waiting to open"
   },
   "relayOutcomeRules": {
     "outcomes": [
@@ -803,7 +1280,8 @@ The JSON below is normative and closed. Prose clarifies but does not widen it. D
       "remove": "undo a failed admission; once more after a put that outlived its port-call timeout has settled, unless shutdown was called",
       "list": "start emptiness check; two ordered synchronous passes (closed slots, then shape), linear in the listed data, no paging or length bound",
       "get": "never"
-    }
+    },
+    "newLastCodeRepresentation": "section 6.4 and lastCodesByVersion; only E_SDK_TRANSPORT_UNAVAILABLE added in 0.5.0, PROFILE_VIOLATION never stored; no new field"
   },
   "receipts": {
     "requestedBy": "r tag in RECIPIENT_RECEIPT mode",
@@ -911,7 +1389,9 @@ The JSON below is normative and closed. Prose clarifies but does not widen it. D
       "NostrChatTransport"
     ],
     "newDependency": false,
-    "withinSdkInterfaceSection9": true
+    "withinSdkInterfaceSection9": true,
+    "noImportException": "only exact inherited G3 containment-policy rows of interface section 9",
+    "reachableClosureOwner": "interface section 9.1; exact equality, including planned HMAC/checksum package specifiers and global cancellation; no new core module"
   },
   "harness": {
     "card": "T-RELAY",
@@ -968,13 +1448,21 @@ The JSON below is normative and closed. Prose clarifies but does not widen it. D
     "publication": "first acceptance or perRelayTimeoutMs",
     "wait": "deadlineMs from admission, host backstop deadlineMs + 1000, check before join",
     "hostBounds": {
-      "publishAndInvite": "2 port-call timeouts + 3 perRelayTimeoutMs + 10000",
-      "accept": "deadlineMs + 1000 + 2 port-call timeouts + 10000"
+      "DIRECT_withoutFactory": {
+        "publishAndInvite": "2P + 3T + 10000",
+        "accept": "D + 1000 + 2P + 10000"
+      },
+      "factory_bothProfiles": {
+        "publishAndInvite": "2P + 3T + C + Q",
+        "accept": "D + 1000 + 2P + C + Q"
+      },
+      "owner": "section 3 lifecycle-bound table; Q includes L and R_clean"
     },
     "shutdown": "step 1 freeze; step 2 does not wait; step 4 dispose after lost events concurrently with delivery; resolve stopped",
     "shutdownAdditionalBound": "one perRelayTimeoutMs plus one port-call timeout",
     "stateRollback": false,
-    "startSessionFailure": "E_SDK_SESSION_FAILED; caller engine state may remain; no claim"
+    "startSessionFailure": "E_SDK_SESSION_FAILED; caller engine state may remain; no claim",
+    "lateAcceptance": "C < P does not truncate release confirmation or turn success into E_SDK_INTERNAL"
   },
   "receiveState": {
     "appliesTo": "ports.receiveState only; kind 4741 only",
@@ -1054,7 +1542,336 @@ The JSON below is normative and closed. Prose clarifies but does not widen it. D
     ],
     "shutdown": "no admission, candidate, commit, pass or receipt starts; uncommitted entries stay PENDING; open unit, write chain and receipt in progress awaited within 2 * portCallTimeoutMs, concurrent with step-4 waits; a unit not settled by then stays PENDING",
     "shutdownBoundGrowthMs": "0"
-  }
+  },
+  "torTransportBudget": {
+    "appliesTo": "a client whose transport.socketFactory is present",
+    "scope": "per relay set and per endpoint",
+    "unit": "consecutive transport failures of attempts started in operation",
+    "phases": [
+      "initial connection (one attempt per endpoint, no replacement)",
+      "operation"
+    ],
+    "attribution": "the phase in which the attempt started, never the phase of its outcome",
+    "entryToOperation": "ordinary counter starts at zero; a structural refusal remains immediately exhausted across phase change",
+    "structuralFactoryRefusal": "exhausts the endpoint budget immediately, in any phase",
+    "relayOnlyError": "neither consumes nor exhausts the transport budget",
+    "explicitRelayCause": "resets counter and terminality",
+    "unknownCause": "neutral, neither increments nor resets",
+    "exhaustion": "three consecutive transport failures of operational attempts",
+    "historicalCyclePreserved": true,
+    "attemptSuspension": false,
+    "terminalDeliveryResurrection": false,
+    "decisionPoint": "onAttemptSettled(item, attempt)",
+    "decisionGuards": "G3 containment guard before and after every external clock access",
+    "sufficientCondition": "same delivery still IN_FLIGHT without acceptances, valid clock reading before deadlineAt, every endpoint still exhausted",
+    "sufficientResult": "FAILED_NOT_ACCEPTED with lastCode E_SDK_TRANSPORT_UNAVAILABLE",
+    "transportOutcomeField": {
+      "name": "transportOutcome",
+      "surface": "internal only, carried by onEndpointOutcome(endpoint, relayOutcome, transportOutcome)",
+      "values": [
+        "TRANSPORT_OPENED",
+        "TRANSPORT_FAILURE",
+        "TRANSPORT_EXHAUSTED",
+        "TRANSPORT_RESET",
+        "TRANSPORT_NEUTRAL"
+      ],
+      "relayOutcomesUnchanged": [
+        "PENDING",
+        "ACCEPTED",
+        "REJECTED",
+        "TIMED_OUT",
+        "UNREACHABLE"
+      ],
+      "causeMapping": {
+        "PROXY_UNREACHABLE": "INITIAL: TRANSPORT_FAILURE without operational increment; OPERATION: increment, TRANSPORT_FAILURE below three, TRANSPORT_EXHAUSTED at three or above",
+        "PROXY_REFUSED": "INITIAL: TRANSPORT_FAILURE without operational increment; OPERATION: increment, TRANSPORT_FAILURE below three, TRANSPORT_EXHAUSTED at three or above",
+        "TLS_FAILED": "INITIAL: TRANSPORT_FAILURE without operational increment; OPERATION: increment, TRANSPORT_FAILURE below three, TRANSPORT_EXHAUSTED at three or above",
+        "TARGET_UNREACHABLE": "TRANSPORT_RESET",
+        "UPGRADE_REFUSED": "TRANSPORT_RESET",
+        "absentOrUnknown": "TRANSPORT_NEUTRAL before or after open, including untyped post-open close and timeout without typed cause",
+        "CANCELLED": "SDK latch already set: no notice/callback; unsolicited event: TRANSPORT_NEUTRAL",
+        "structuralRefusal": "TRANSPORT_EXHAUSTED immediately in either phase",
+        "usefulOpening": "TRANSPORT_OPENED"
+      },
+      "inPublicEvents": false,
+      "inPersistedRecord": false,
+      "owner": "section 5.3 owned internal outcome contract",
+      "noticeFields": [
+        "endpoint",
+        "relayOutcome",
+        "transportOutcome"
+      ],
+      "endpointFields": [
+        "relayIndex",
+        "relayUrl",
+        "purpose",
+        "phase"
+      ],
+      "endpointPhase": [
+        "INITIAL",
+        "OPERATION"
+      ],
+      "endpointPurpose": [
+        "DELIVERY",
+        "INVITE"
+      ],
+      "callbackRelayOutcome": "PENDING on opening, UNREACHABLE on connection failure; internal classification never overwrites delivery relayOutcomes",
+      "producer": "relay set owns budget update and callback; owner registry prepared before factory invocation, actual socket callback slots installed after return; registry survives detach/retirement; opening then settled loss once, coalesce error/close for same failure"
+    },
+    "socketTransportSeam": "public socket factory passed to real RelayPool construction; mutually exclusive with fake transport.create override, which public wiring never calls",
+    "failClosedPoints": [
+      "first delivery socket and independent invitation set",
+      "replacement, backoff and orphan handling through same factory",
+      "pool reconnection disabled for injected sockets",
+      "receive state/catch-up only relay-set subscriptions",
+      "failed start, shutdown cleanup, retirement and orphan: cancel, close even CONNECTING, confirmation within L, reserve R_clean, dispose",
+      "final socket-send guard after all getters: containment, freeze, dispose and cancellation; narrow S6 freeze exception only"
+    ],
+    "prohibitedFallbacks": [
+      "environment proxy variables",
+      "redirects",
+      "discovery",
+      "NIP-05",
+      "electronic mail",
+      "WebRTC",
+      "push"
+    ],
+    "hostTimers": {
+      "profile": "TOR_SOCKS5_ONION only",
+      "newOperationalBackstops": [
+        "ordinary relay/containment supervision",
+        "due reconnection callback"
+      ],
+      "unchangedClockOnly": [
+        "catch-up re-request",
+        "periodic receive-state pass",
+        "redelivery pass"
+      ],
+      "historicalHostTimer": "receipt drain already host-bounded; existing deadline/attempt/connection-phase/port timers retained",
+      "reopeningCondition": "proxy restored, live session and running host event loop; no new send/start; stale callback cannot duplicate the reopening",
+      "supervisionStarts": "each live Tor set from creation, including opening invitations and start still CREATED; no shortening of initial phase"
+    },
+    "containmentRevocation": "E_SDK_SESSION_FAILED with zero effects and preserved obligations; NOT_STARTED and NOT_CONFIGURED keep their own precedence",
+    "torStartOnContainedState": "0.5.0 Tor only, after client-state checks, before set/catch-up and before recording start success; phase duration unchanged; zero factory/socket/REQ for already-contained input, archive readable, no cursor committed; ALREADY_STARTED keeps precedence",
+    "welcomeValidation": "validateWelcome with expectedPeer before joinSession, private engine copy disposed in finally, never a restore-derived clone",
+    "poolSeam": "transport.create, in-process fakes only, never reached from public wiring",
+    "socketOwnership": "owned from the factory return, including while connecting; closed in every readyState",
+    "closeOrder": "factoryLifecycle.closeOrder: cancellation, close, L confirmation wait, R_clean reserve, dispose",
+    "missingConfirmationSurface": "the delivery diagnostics of the attempt; never a public event, a persisted record or a result code",
+    "connectionSettleBound": "factory connection timer C; abandonment cancels/closes immediately within Q; historical maximum 10000 only DIRECT without factory",
+    "containmentObservation": "the periodic supervision read evaluates the containment predicate; a contained set is frozen and closed at once, including an invitation set still opening, with zero REQ after the last external access before a send",
+    "receiveOnlyRestriction": false,
+    "causeChannel": {
+      "property": "own data property transportCause of socket onerror/onclose event",
+      "closedSet": [
+        "PROXY_UNREACHABLE",
+        "PROXY_REFUSED",
+        "TARGET_UNREACHABLE",
+        "TLS_FAILED",
+        "UPGRADE_REFUSED",
+        "CANCELLED"
+      ],
+      "transportClass": [
+        "PROXY_UNREACHABLE",
+        "PROXY_REFUSED",
+        "TLS_FAILED"
+      ],
+      "relayClass": [
+        "TARGET_UNREACHABLE",
+        "UPGRADE_REFUSED"
+      ],
+      "precedence": [
+        "local cancellation",
+        "explicit cause",
+        "timeout"
+      ],
+      "cancelled": "only SDK-initiated latched cancellation suppresses notice/consumption; unsolicited CANCELLED is TRANSPORT_NEUTRAL; cleanup never replaces an already-recorded cause/outcome",
+      "unknownCause": "relay-class neutral before and after open, including untyped late close; timeout without explicit cause neutral",
+      "hops": [
+        "event to pool",
+        "pool to relay set to client",
+        "relay set to outbox"
+      ],
+      "endpointCallback": "onEndpointOutcome(endpoint, relayOutcome, transportOutcome), before disposal, including with zero connected relays",
+      "aggregation": {
+        "allTransportFailuresZeroConnected": "E_SDK_TRANSPORT_UNAVAILABLE",
+        "mixedZeroConnected": "E_SDK_NO_RELAY_AVAILABLE",
+        "atLeastOneConnected": "successful start",
+        "orderIndependent": true,
+        "stillConnectingAtPhaseEnd": "not a transport failure",
+        "publicStartSuccess": "{ ok: true, value: { clientState: RUNNING, connectedRelays } }",
+        "internalStartSuccess": "exactly { connectedRelays }",
+        "scope": "0.5.0 factory clients; without factory every zero-connection result stays E_SDK_NO_RELAY_AVAILABLE",
+        "decisionTableOwner": "interface section 5.5; initial results, not operational counter exhaustion"
+      }
+    },
+    "initialAggregation": "initial per-endpoint results independent of operational counters, owner interface section 5.5 and section 5.3",
+    "finalSendGuard": "capture send/read readyState and finish all external accesses first; guard containment, freeze/dispose/cancel immediately before invocation; include stored onopen REQ and resubscription; S6 owed drain alone may bypass freeze, never containment/dispose/cancel",
+    "settlementEdgeCases": {
+      "containedAtMaxAttempts": "not all endpoints exhausted -> historical null immediately; all exhausted -> new branch stops under containment, historical deadline null later; zero frames in both",
+      "reentrantAcceptance": "fake publication seam only; real relay set outcomes already final at settlement",
+      "reentrantCancelWritePending": "IN_FLIGHT unchanged until write commits; if all preconditions hold transport terminal wins, later cancel E_SDK_DELIVERY_TERMINAL"
+    }
+  },
+  "persistenceOfNewOutcomes": {
+    "owner": "section 6.4",
+    "schemaChange": false,
+    "representation": "only E_SDK_TRANSPORT_UNAVAILABLE is a new ordinary string in the existing lastCode field for 0.5.0; null and four historical codes remain",
+    "operatingCode": "E_SDK_TRANSPORT_UNAVAILABLE only, guarded FAILED_NOT_ACCEPTED settlement",
+    "configurationCode": "E_SDK_PROFILE_VIOLATION is createStyxClient only and never lastCode or another operational surface",
+    "internalTransportOutcome": "never persisted",
+    "previousReaderRequirement": "real 0.4.0 start must fail closed on the new stored code as E_SDK_UNKNOWN_CODE before nonempty-store handling, with no reinterpretation, rewrite, throw or emission",
+    "rollbackProof": "real 0.5.0 write then real previous-reader re-read after rollback, plus independent documentation reverse-patch check",
+    "rollbackProofStatus": "OPEN, runtime re-read not executed in documentation-only work; static code membership or documentation reversal is not runtime evidence",
+    "ownerDecisionGate": "prospective owner amendment or authorized real execution required; future real re-read obligation and final acceptance block preserved"
+  },
+  "lastCodesByVersion": {
+    "styx-m3-sdk/0.4.0-experimental": [
+      null,
+      "E_SDK_STORAGE_FAILED",
+      "E_SDK_IDENTITY_FAILED",
+      "E_SDK_INTERNAL",
+      "E_SDK_UNKNOWN_CODE"
+    ],
+    "styx-m3-sdk/0.5.0-experimental": [
+      null,
+      "E_SDK_STORAGE_FAILED",
+      "E_SDK_IDENTITY_FAILED",
+      "E_SDK_INTERNAL",
+      "E_SDK_UNKNOWN_CODE",
+      "E_SDK_TRANSPORT_UNAVAILABLE"
+    ]
+  },
+  "codesUsedByVersion": {
+    "styx-m3-sdk/0.4.0-experimental": [
+      "E_SDK_INVALID_ARGUMENT",
+      "E_SDK_PAYLOAD_TOO_LARGE",
+      "E_SDK_QUEUE_FULL",
+      "E_SDK_SESSION_FAILED",
+      "E_SDK_STORAGE_FAILED",
+      "E_SDK_IDENTITY_FAILED",
+      "E_SDK_NO_RELAY_AVAILABLE",
+      "E_SDK_STORAGE_NOT_EMPTY",
+      "E_SDK_UNKNOWN_DELIVERY",
+      "E_SDK_DELIVERY_TERMINAL",
+      "E_SDK_CLIENT_STOPPED",
+      "E_SDK_INBOUND_INVALID",
+      "E_SDK_INTERNAL",
+      "E_SDK_UNKNOWN_CODE",
+      "E_SDK_INVALID_CONFIG",
+      "E_SDK_NOT_CONFIGURED",
+      "E_SDK_PUBLISH_NOT_ACCEPTED",
+      "E_SDK_KEYPACKAGE_NOT_FOUND",
+      "E_SDK_INVITE_TIMEOUT",
+      "E_SDK_RECEIVE_STATE_FAILED",
+      "E_SDK_RECEIVE_STATE_INCOMPATIBLE",
+      "E_SDK_RECEIVE_STATE_CONFLICT",
+      "E_SDK_RECEIVE_STATE_CAPACITY",
+      "E_SDK_UNKNOWN_MESSAGE"
+    ],
+    "styx-m3-sdk/0.5.0-experimental": [
+      "E_SDK_INVALID_ARGUMENT",
+      "E_SDK_PAYLOAD_TOO_LARGE",
+      "E_SDK_QUEUE_FULL",
+      "E_SDK_SESSION_FAILED",
+      "E_SDK_STORAGE_FAILED",
+      "E_SDK_IDENTITY_FAILED",
+      "E_SDK_NO_RELAY_AVAILABLE",
+      "E_SDK_STORAGE_NOT_EMPTY",
+      "E_SDK_UNKNOWN_DELIVERY",
+      "E_SDK_DELIVERY_TERMINAL",
+      "E_SDK_CLIENT_STOPPED",
+      "E_SDK_INBOUND_INVALID",
+      "E_SDK_INTERNAL",
+      "E_SDK_UNKNOWN_CODE",
+      "E_SDK_INVALID_CONFIG",
+      "E_SDK_NOT_CONFIGURED",
+      "E_SDK_PUBLISH_NOT_ACCEPTED",
+      "E_SDK_KEYPACKAGE_NOT_FOUND",
+      "E_SDK_INVITE_TIMEOUT",
+      "E_SDK_RECEIVE_STATE_FAILED",
+      "E_SDK_RECEIVE_STATE_INCOMPATIBLE",
+      "E_SDK_RECEIVE_STATE_CONFLICT",
+      "E_SDK_RECEIVE_STATE_CAPACITY",
+      "E_SDK_UNKNOWN_MESSAGE",
+      "E_SDK_PROFILE_VIOLATION",
+      "E_SDK_TRANSPORT_UNAVAILABLE"
+    ]
+  },
+  "factoryLifecycle": {
+    "owner": "section 3 lifecycle-bound table and section 5.5 closing",
+    "appliesTo": "every factory client, DIRECT and TOR_SOCKS5_ONION",
+    "symbols": {
+      "T": "perRelayTimeoutMs",
+      "P": "floor(T/2)",
+      "C": "connectTimeoutMs",
+      "D": "deadlineMs",
+      "Q": "L + R_clean = P"
+    },
+    "cleanupLimitMs": "L = P - 1000",
+    "cleanupReserveMs": 1000,
+    "portCallRangeMs": {
+      "DIRECT": [
+        5500,
+        15000
+      ],
+      "TOR_SOCKS5_ONION": [
+        7500,
+        90000
+      ]
+    },
+    "directMinimum": {
+      "P": 5500,
+      "L": 4500,
+      "R_clean": 1000
+    },
+    "torMinimum": {
+      "P": 7500,
+      "L": 6500,
+      "R_clean": 1000
+    },
+    "closeOrder": [
+      "latch SDK cancellation and abort signal",
+      "close even CONNECTING",
+      "await release confirmation within L",
+      "force-close at L expiry if needed",
+      "use R_clean for release/confirmation",
+      "dispose SDK/pool state"
+    ],
+    "paths": [
+      "failed start",
+      "shutdown cleanup",
+      "retirement",
+      "replacement",
+      "orphan cleanup"
+    ],
+    "parallel": "sockets and independent sets clean concurrently, no per-endpoint multiplication",
+    "disposeBound": "BOUND.dispose = T + P unchanged; C + Q < T + P in both profiles",
+    "failedStartPhaseAndCleanupBound": "T + Q after earlier port/recovery work",
+    "shutdownBeyondStartInProgressBound": "4P + C + Q + P, last P the historical receipt drain; invitation addition <= T + P overlaps",
+    "missingConfirmation": "internal port-defect diagnostic only; dispose own state within Q, no claim over resources hidden by a nonconforming factory",
+    "shutdownUsefulSockets": "cancel connecting attempts immediately; preserve useful sockets for G3-permitted bounded S6 drain, then close/confirm/reserve/dispose",
+    "directWithoutFactory": "historical formulas and closure semantics unchanged; this Q protocol applies only with a factory"
+  },
+  "futureQualificationOwner": "interface sections 10.1 and 10.2 own controlled qualification's four preregistered frozen values and subsequent outcome record, distinct future campaign and browser obligations; no execution, campaign, browser package or prototype integration authorized here",
+  "transportConformanceChecks": [
+    "initialAggregationOrderIndependent",
+    "realResourceCleanupZeroDescriptors",
+    "operationalCounterPhaseAttribution",
+    "ordinaryThirdFailureExhausted",
+    "unsolicitedCancelNeutral",
+    "unknownPostOpenCloseNeutral",
+    "factoryCleanupAllPathsBothProfiles",
+    "directMinimumCleanupBound",
+    "lateAcceptanceBelowPortTimeout",
+    "lastGuardStoredAndResubscribedReq",
+    "torSupervisionAndDueReconnectBackstops",
+    "settlementCurrentBudgetRechecks",
+    "containedSettlementBranchPrecedence",
+    "reentrantAcceptanceFakeSeam",
+    "reentrantCancelAfterWrite",
+    "previousReaderRollbackRealExecutionRequired"
+  ]
 }
 ```
 <!-- styx-m3-delivery-layer-json:v1:end -->
@@ -1067,7 +1884,7 @@ Conformance of the owed-receipt drain also demonstrates a shutdown from `MESSAGE
 
 Conformance of catch-up demonstrates the three default-timing open-socket stalls (reply 2, first inbound event and lost initial EOSE), recovery and recipient acknowledgement within 22 seconds, per-relay local-clock/EOSE cursors with earliest outstanding issue time and no cursor from EVENT fields, re-requests with or without `since`, replacement filters, unchanged duplicate suppression before `session.open`, and the catch-up timer inert from shutdown step (1) and cleared in step (4).
 
-A conforming validator of the record in §12 rejects: an unknown or missing field; a duplicate key; a bound that is not finite or a default outside its bounds; a `maxAttempts` maximum above 10 or a `deadlineMs` maximum above 600 000; a `deadlineMs` minimum below the `perRelayTimeoutMs` maximum; a transition not allowed by the interface; a code or last code outside the interface's closed set; a relay outcome outside the interface's list; retransmission after acceptance; a receipt that implies relay acceptance, opening or reading; outbound self-verification; a normative wire format; an import outside interface §9; and any `outerBounds` value different from the one above.
+A conforming validator of the record in §12 applies the two profile rules of §3: a direct parameter by its minimum, maximum and default with the historical cross-field rule, and a Tor parameter by its own bounds, its mandatory-with-no-default marker and the three Tor constraints, without applying the direct-profile cross-field rule to a Tor configuration. It rejects: an unknown or missing field; a duplicate key; a bound that is not finite or a default outside its bounds; a `maxAttempts` maximum above 10 or a `deadlineMs` maximum above 600 000; for DIRECT tables only, a `deadlineMs` minimum below the `perRelayTimeoutMs` maximum (Tor instead checks each selected configuration against its three constraints); a transition not allowed by the interface; a code outside the client version's closed set or a non-null last code outside that version's operational list (null is admitted in both versions); a relay outcome outside the interface's list; retransmission after acceptance; a receipt that implies relay acceptance, opening or reading; outbound self-verification; a normative wire format; an import outside interface §9; and any `outerBounds` value different from the one above.
 
 M3-INVITE conformance additionally exercises the full #525 loopback flow and refusals, optional port groups and four closed codes, faulty-port Model B cases, selection and accepted indices, unchanged delivery behavior, host-time deadline, ordered shutdown of independent sets, and the unchanged real engine/WASM with exported-secret equality, round trips, refused credential/Welcome and fresh-state retry. #525 and #400/6544668029 authorize only the enumerated amendments; these 0.3.0 bytes need later exact-head output ratification. O-SCEN3/C-PREV historical pins and the complete prospective CATCHUP view remain unchanged.
 
@@ -1081,7 +1898,68 @@ Conformance of M3-RECEIVE-1, with deterministic fake ports, demonstrates: withou
 
 Conformance of M3-INVITE-WAITS demonstrates, with an in-process WebSocket double: an `EOSE` from a relay whose connection was lost before the end of the operation's connection phase, and one from a relay whose connection opened only after it, does not end the KeyPackage fetch, and a valid KeyPackage that a relay counted connected at the phase end sends within the wait is chosen; the fetch ends before its bound once every counted relay has sent `EOSE`, and a counted relay that stays silent does not contribute; `publishKeyPackage` and `invite` end at the first `ACCEPTED` and report only the relays accepting by then, while a refusal alone does not end the publication and no acceptance before the attempt timeout is `E_SDK_PUBLISH_NOT_ACCEPTED`; S9 is called once at the phase end with exactly the counted relay indices, not at all without a connected relay, and a throwing observer changes nothing.
 
-Conformance of M3-RECEIVE-LIMITS demonstrates: a frame whose cost exceeds the frame maximum not retained, and nothing queued by a stop re-entered from the cost walk, its marker discarded with `E_SDK_INBOUND_INVALID` in arrival order, including a valid event in a frame carrying a large, deeply nested or self-referencing extra element, and with `ports.receiveState` accounted at once as invalid, or as a failure when only the frame's other elements exceed the bound, but as a dropped frame (a failure) when its marker does not fit the retained total; an oversized `content` still discarded with `E_SDK_INBOUND_INVALID` in arrival order, also far over the frame maximum; maximal valid message frames, of exactly 349 528 characters of `content`, filling the retained total while validation is held, the next one refused, a small frame still admitted beside them, and after their processing the refused frames admitted on a replay and a fresh batch admitted exactly as the first; waiting messages keeping their charge until their open starts; discarded, duplicate and receipt frames releasing theirs; with `ports.receiveState`, 4 096 distinct failed ids all later accounted letting the next `EOSE` commit, while one more blocks cursor commits for that relay for the rest of the run, also after valid replays, a clean later request and `EOSE`, the other relay still committing; one million issue notices without `EOSE` keeping memory constant, with the earliest issue time, the first of equal ones, still committed and the invitation rule unchanged; a `receiveOutcome` that is a number, `null`, `undefined`, a boolean or an object reported as `E_SDK_UNKNOWN_CODE` with the entry still `PENDING`; an `OK` frame of three or five elements, or with a fourth element that is not a string, leaving the relay `PENDING` until `TIMED_OUT` while a later exact frame still settles it; a periodic re-request whose issue notice finds the cursor in the future sent without `since`, with `RECEIVE_STATE_CLOCK_SKEW`, and no re-request sent when its `healthCheck()` or issue notice freezes or disposes the relay set; an event with a non-enumerable or symbol eighth own key refused with `E_SDK_INBOUND_INVALID`; and, unchanged, the 0.3.1 inbound path reading each of the five codes added in interface 0.4.0 as `E_SDK_UNKNOWN_CODE` (interface §5.3).
+Conformance of M3-RECEIVE-LIMITS demonstrates: a frame whose cost exceeds the frame maximum not retained, and nothing queued by a stop re-entered from the cost walk, its marker discarded with `E_SDK_INBOUND_INVALID` in arrival order, including a valid event in a frame carrying a large, deeply nested or self-referencing extra element, and with `ports.receiveState` accounted at once as invalid, or as a failure when only the frame's other elements exceed the bound, but as a dropped frame (a failure) when its marker does not fit the retained total; an oversized `content` still discarded with `E_SDK_INBOUND_INVALID` in arrival order, also far over the frame maximum; maximal valid message frames, of exactly 349 528 characters of `content`, filling the retained total while validation is held, the next one refused, a small frame still admitted beside them, and after their processing the refused frames admitted on a replay and a fresh batch admitted exactly as the first; waiting messages keeping their charge until their open starts; discarded, duplicate and receipt frames releasing theirs; with `ports.receiveState`, 4 096 distinct failed ids all later accounted letting the next `EOSE` commit, while one more blocks cursor commits for that relay for the rest of the run, also after valid replays, a clean later request and `EOSE`, the other relay still committing; one million issue notices without `EOSE` keeping memory constant, with the earliest issue time, the first of equal ones, still committed and the invitation rule unchanged; a `receiveOutcome` that is a number, `null`, `undefined`, a boolean or an object reported as `E_SDK_UNKNOWN_CODE` with the entry still `PENDING`; an `OK` frame of three or five elements, or with a fourth element that is not a string, leaving the relay `PENDING` until `TIMED_OUT` while a later exact frame still settles it; a periodic re-request whose issue notice finds the cursor in the future sent without `since`, with `RECEIVE_STATE_CLOCK_SKEW`, and no re-request sent when its `healthCheck()` or issue notice freezes or disposes the relay set; an event with a non-enumerable or symbol eighth own key refused with `E_SDK_INBOUND_INVALID`; and, unchanged, for a 0.4.0 client, the 0.3.1 inbound path reading each of the five codes added in interface 0.4.0 as `E_SDK_UNKNOWN_CODE` (interface §5.3).
+
+Conformance of the Tor profile demonstrates: a Tor configuration that omits any of the four timing
+fields, or that violates any of the three cross-field constraints, is rejected at creation with zero
+attempts started, while the direct profile keeps its ranges, its defaults and the absence of those
+constraints; each attempt is attributed to the phase in which it started, so an initial-phase failure
+reported during operation leaves the operational counter at zero; a structural factory refusal
+exhausts the endpoint's budget in any phase; an explicit relay-class cause resets the counter and the
+terminality and an unknown cause neither increments nor resets them, so the three named sequences
+give one, three and a reset respectively; `onAttemptSettled` applies the historical decision whenever
+at least one endpoint is not exhausted at the current check, stops under containment with no new code
+or transition, and reaches `FAILED_NOT_ACCEPTED` with `E_SDK_TRANSPORT_UNAVAILABLE` only when the same
+delivery is still in flight without acceptances, the clock reading is valid and before the deadline,
+and every endpoint is still exhausted, even with attempts and deadline remaining; the third transport
+loss alone neither makes a delivery terminal nor advances its attempt; no attempt is suspended and no
+terminal delivery is resurrected by a later useful opening; the freeze and dispose order is cancel,
+close, await the confirmation or `L`, dispose, with zero `REQ` frames after either and with the guard
+executed immediately before every socket send including the drain; and every ordinary supervision
+step in the Tor profile is bounded by a host backstop of the same delay.
+
+Named future conformance checks are `initialAggregationOrderIndependent`,
+`realResourceCleanupZeroDescriptors`,
+`operationalCounterPhaseAttribution`, `ordinaryThirdFailureExhausted`, `unsolicitedCancelNeutral`,
+`unknownPostOpenCloseNeutral`, `factoryCleanupAllPathsBothProfiles`, `directMinimumCleanupBound`,
+`lateAcceptanceBelowPortTimeout`, `lastGuardStoredAndResubscribedReq`,
+`torSupervisionAndDueReconnectBackstops`, `settlementCurrentBudgetRechecks`,
+`containedSettlementBranchPrecedence`, `reentrantAcceptanceFakeSeam` and
+`reentrantCancelAfterWrite`. They exercise the exact owned notices of §5.3, both callback orders,
+all cleanup paths, both factory profiles and the unchanged DIRECT no-factory formulas. Count zero
+REQ separately for subscribe/resubscribe and for onopen stored subscriptions when the last external
+getter freezes, disposes, cancels or revokes the owner. Do not suppress a permitted S6 receipt drain.
+With a restored proxy, live session and running host, a withheld injected reconnection callback
+must be rescued once by the host; releasing its stale callback later must not duplicate it. No host
+backstop is added to catch-up, periodic receive or redelivery. The existing receipt-drain host timer
+is separate. `previousReaderRollbackRealExecutionRequired` remains an unexecuted real-product
+obligation of §6.4; a fabricated fixture cannot close it. Interface §9.1 owns exact import equality
+and runtime traps, and §10.1/§10.2 preserve future campaign/browser obligations without authorizing
+execution. This document reports no new runtime test result.
+
+**Real-resource cleanup qualification.** The fake lifecycle proof belongs to the socket-seam
+implementation; controlled qualification must separately exercise the real reference adapter and
+real owned socket resource with release confirmation withheld. It must observe forced close at
+`L`, completed resource release within `L + R_clean`, and zero residual descriptors, sockets,
+listeners and timers after failed start, shutdown, retirement/replacement and orphan cleanup,
+including CONNECTING. Wrapper `onclose` before actual release does not qualify. A missing resource
+observation or remaining descriptor fails the gate; a fake or mere callback count is not a real-
+resource proof. `realResourceCleanupZeroDescriptors` names this unexecuted obligation. Controlled
+qualification also preregisters all four parameters and preserves them verbatim in its later
+outcome report under interface §10.1; qualification data may not retune formulas or select an
+outcome. No part of this paragraph authorizes or reports such execution now.
+
+This version adds the Tor-profile parameters, the deadline margin `W`, the cleanup limit `L` and the
+cleanup reserve `R_clean` of §3, the transport-budget rules of §4.3 and §4.7, the cause channel, endpoint
+outcome and aggregation of §5.3, the fail-closed obligations and the send guard of §5.3, the host-timer
+rule of §5.2, the containment and durable-receive clauses of §7.4, the corresponding entries of the
+§12 record and this paragraph, under its own scope extension and its exact-contract approval on the
+lane's act record. It changes no
+entry point, configuration field, method, result code, delivery state, transition, relay outcome,
+public event kind or field, port method, outer bound, import, `SDK_INTERFACE_VERSION` or
+`SDK_WIRE_VERSION` that this document already fixes, and every direct-profile numeric default and range stays
+as it is. Rollback of this increment reverts only its documentation delta, preserving the inherited
+contracts and provenance. These bytes remain output candidates until separately exact-head hash-ratified.
 
 ## 14. Authority and ratification
 
