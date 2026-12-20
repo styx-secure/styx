@@ -834,7 +834,7 @@ The JSON below is normative and closed. Prose clarifies but does not widen it. D
   "sdkWireVersion": "styx-m3-sdk/0.3.0-experimental",
   "sdkInterfaceDoc": {
     "path": "docs/architecture/m3/sdk-interface.md",
-    "sha256": "423663ba6f234bc27155bb17970c309da27b7ac7f0952b165bb6de1804c5a10a",
+    "sha256": "6cfa50a4e71935f279947647e8d7adce7c325fc5ad8103f91a809a0f2071ad6b",
     "surfaceAmendment": "the candidate SDK bytes for this change: closed version set, transport profile and per-version codes; inherited authority and provenance citations remain historical"
   },
   "publicSurfaceChanged": true,
