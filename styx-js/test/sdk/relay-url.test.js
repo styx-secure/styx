@@ -271,6 +271,93 @@ describe('P1 parameterised URL list', () => {
   });
 });
 
+describe('P1 correction R1 whole-list duplicate precedence', () => {
+  // Literal loopback fixtures retained from the coordinator's Astra supplement.
+  test.each([
+    ['Astra-1-single', ['ws://127.0.0.1'], 'PROFILE_VIOLATION'],
+    ['Astra-1-identical', ['ws://127.0.0.1', 'ws://127.0.0.1'], 'INVALID_CONFIG'],
+    ['Astra-1-default-port-forward', ['ws://127.0.0.1', 'ws://127.0.0.1:80'], 'INVALID_CONFIG'],
+    ['Astra-1-default-port-reverse', ['ws://127.0.0.1:80', 'ws://127.0.0.1'], 'INVALID_CONFIG'],
+  ])('%s', (_, relays, reason) => {
+    expect(relayUrls.validateRelayUrls(relays, torOptions)).toEqual({ ok: false, reason });
+  });
+
+  // New functional coverage, not a retroactive execution by any reviewer.
+  test('Daybreak DNS duplicate is INVALID_CONFIG without lookup', () => {
+    const endpoint = url(['relay', 'example', 'test'].join('.'), 'ws');
+    expect(relayUrls.validateRelayUrls([endpoint, endpoint], torOptions))
+      .toEqual({ ok: false, reason: 'INVALID_CONFIG' });
+  });
+  test.each(['127.0.0.1', '[::1]', ['relay', 'test'].join('.')])('forbidden %s canonical duplicates win in both orders', (authority) => {
+    for (const [scheme, port] of [['ws', 80], ['wss', 443]]) {
+      const implicit = url(authority, scheme);
+      const explicit = url(authority, scheme, `:${port}`);
+      for (const pair of [[implicit, explicit], [explicit, implicit]]) {
+        const allowed = url(onionHost, 'ws');
+        for (const relays of [[allowed, ...pair], [...pair, allowed], [pair[0], allowed, pair[1]]]) {
+          expect(relayUrls.validateRelayUrls(relays, { ...torOptions, publicRelayHosts: undefined }))
+            .toEqual({ ok: false, reason: 'INVALID_CONFIG' });
+        }
+      }
+    }
+  });
+  test('distinct forbidden endpoints remain profile violations, never admitted', () => {
+    const endpoints = ['ws://127.0.0.1', 'ws://127.0.0.1:81', 'wss://127.0.0.1'];
+    expect(relayUrls.validateRelayUrls(endpoints, torOptions))
+      .toEqual({ ok: false, reason: 'PROFILE_VIOLATION' });
+  });
+});
+
+describe('P1 correction R2 DNS root versus malformed onion', () => {
+  test.each([
+    ['Astra-2-root-dot', ['relay', 'test', ''].join('.'), 'PROFILE_VIOLATION'],
+    ['Astra-2-empty-internal-label-control', ['relay', '', 'test'].join('.'), 'INVALID_CONFIG'],
+    ['two trailing dots', ['relay', 'test', '', ''].join('.'), 'INVALID_CONFIG'],
+    ['uppercase DNS root', ['RELAY', 'TEST', ''].join('.'), 'PROFILE_VIOLATION'],
+    ['Unicode DNS', ['r\u00e9lay', 'test', ''].join('.'), 'INVALID_CONFIG'],
+    ['canonical onion with root dot', onionHost + '.', 'INVALID_CONFIG'],
+    ['uppercase onion with root dot', onionHost.toUpperCase() + '.', 'INVALID_CONFIG'],
+    ['short malformed onion with root dot', ['short', 'onion', ''].join('.'), 'INVALID_CONFIG'],
+    ['checksum malformed onion with root dot', ['aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaamydqd', 'onion', ''].join('.'), 'INVALID_CONFIG'],
+  ])('%s', (_, authority, reason) => {
+    expect(relayUrls.validateRelayUrls([url(authority, 'ws')], torOptions)).toEqual({ ok: false, reason });
+  });
+  test('DNS root remains forbidden in a mixed list in both orders', () => {
+    const dns = url(['relay', 'test', ''].join('.'), 'ws');
+    const onion = url(onionHost, 'ws');
+    for (const relays of [[dns, onion], [onion, dns]]) {
+      expect(relayUrls.validateRelayUrls(relays, torOptions)).toEqual({ ok: false, reason: 'PROFILE_VIOLATION' });
+    }
+  });
+});
+
+describe('P1 correction R3 DIRECT allowlist presence', () => {
+  test.each([
+    ['Astra-3-present-empty', []],
+    ['Astra-3-present-duplicate', [['relay', 'test'].join('.'), ['relay', 'test'].join('.')]],
+  ])('%s', (_, publicRelayHosts) => {
+    expect(relayUrls.validateRelayUrls(['ws://127.0.0.1'], { publicRelayHosts }))
+      .toEqual({ ok: false, reason: 'INVALID_CONFIG' });
+  });
+  test('Astra-3-absent-control preserves loopback exactly', () => {
+    expect(relayUrls.validateRelayUrls(['ws://127.0.0.1'], {}))
+      .toEqual({ ok: true, relays: ['ws://127.0.0.1'] });
+  });
+  test('present DIRECT hosts require one to sixteen distinct own data strings', () => {
+    const names = Array.from({ length: 16 }, (_, i) => [`r${i}`, 'test'].join('.'));
+    const relays = ['ws://127.0.0.1'];
+    for (const publicRelayHosts of [[names[0]], names]) {
+      expect(relayUrls.validateRelayUrls(relays, { profile: 'DIRECT', publicRelayHosts })).toEqual({ ok: true, relays });
+    }
+    let reads = 0;
+    const accessor = Object.defineProperty([names[0]], '0', { get() { reads += 1; return names[0]; } });
+    for (const publicRelayHosts of [undefined, null, [...names, 'last.test'], [names[0], ,], accessor]) {
+      expect(relayUrls.validateRelayUrls(relays, { publicRelayHosts })).toEqual({ ok: false, reason: 'INVALID_CONFIG' });
+    }
+    expect(reads).toBe(0);
+  });
+});
+
 // Original I-SDK URL cases are moved here byte-for-byte, including their assertions.
 describe('unchanged I-SDK loopback rule', () => {
   test('relay strings accepted', () => {

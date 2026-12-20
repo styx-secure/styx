@@ -215,15 +215,18 @@ function torEndpoint(relay) {
   if (host.startsWith('[')) {
     if (ipv6Groups(host.slice(1, -1)) === null) return INVALID_URLS;
   } else if (ipv4Octets(host) === null) {
-    if (host.length > 253 || /^[0-9.]+$/.test(host)) return INVALID_URLS;
-    const labels = host.split('.');
+    // A single DNS root dot is syntactically valid, but never an onion alias.
+    const dnsHost = host.endsWith('.') ? host.slice(0, -1) : host;
+    if (dnsHost.toLowerCase().endsWith('.onion')) return INVALID_URLS;
+    if (dnsHost.length > 253 || /^[0-9.]+$/.test(dnsHost)) return INVALID_URLS;
+    const labels = dnsHost.split('.');
     for (const label of labels) {
       if (label.length < 1 || label.length > 63 || !/^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/.test(label)) {
         return INVALID_URLS;
       }
     }
   }
-  return FORBIDDEN_URLS;
+  return { ...FORBIDDEN_URLS, identity: `${scheme}${SCHEME_SEPARATOR}${host}:${port}` };
 }
 
 /** Own data strings only: no array iterator, inherited entries or getters. */
@@ -263,8 +266,9 @@ export function validateRelayUrls(relays, options = {}) {
     if (profile === 'DIRECT' && hasHosts) {
       const entry = Reflect.getOwnPropertyDescriptor(options, 'publicRelayHosts');
       if (entry === undefined || !Object.hasOwn(entry, 'value')) return INVALID_URLS;
-      hosts = relayStrings(entry.value, 0);
-      if (hosts === null || hosts.some((host) => !isPublicRelayHost(host))) return INVALID_URLS;
+      hosts = relayStrings(entry.value, 1);
+      if (hosts === null || new Set(hosts).size !== hosts.length
+        || hosts.some((host) => !isPublicRelayHost(host))) return INVALID_URLS;
     }
     let forbidden = profile === 'TOR_SOCKS5_ONION' && hasHosts;
     const endpoints = [];
@@ -278,7 +282,6 @@ export function validateRelayUrls(relays, options = {}) {
         if (!result.ok) {
           if (result.reason === 'INVALID_CONFIG') return INVALID_URLS;
           forbidden = true;
-          continue;
         }
         endpoint = result.identity;
       }

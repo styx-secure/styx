@@ -327,7 +327,9 @@ function validateConfig(config) {
     }
     // P1 remains 0.4.0/DIRECT-only. The pure policy helper cannot select a
     // public transport or expose its internal classifications as new codes.
-    if (!validateRelayUrls(relays, { profile: 'DIRECT', publicRelayHosts }).ok) return invalid;
+    const relayOptions = hasOwn(top, 'publicRelayHosts')
+      ? { profile: 'DIRECT', publicRelayHosts } : { profile: 'DIRECT' };
+    if (!validateRelayUrls(relays, relayOptions).ok) return invalid;
 
     // ports: a closed object over the three ports, each exposing its methods,
     // and the optional receive-state port (C-SDK section 8.5).

@@ -390,6 +390,23 @@ describe('P1 closed client admission', () => {
   });
 });
 
+describe('P1 correction R3 public DIRECT callers', () => {
+  test('omitted allowlist admits loopback; present empty or duplicate remains invalid without port calls', () => {
+    let calls = 0;
+    const config = makeConfig({ relays: ['ws://127.0.0.1'] });
+    for (const port of Object.values(config.ports)) {
+      for (const name of Object.keys(port)) port[name] = () => { calls += 1; throw new Error('unexpected port'); };
+    }
+    expect(createStyxClient(config).ok).toBe(true);
+    const host = ['relay', 'test'].join('.');
+    for (const publicRelayHosts of [[], [host, host], undefined]) {
+      expect(createStyxClient({ ...config, publicRelayHosts })).toEqual({ ok: false, code: 'E_SDK_INVALID_CONFIG' });
+    }
+    expect(createStyxClient({ ...config, publicRelayHosts: [host] }).ok).toBe(true);
+    expect(calls).toBe(0);
+  });
+});
+
 /* M3-LISTENER: regression first, exercised unchanged against BASE and HEAD. */
 describe('M3-LISTENER encrypted receive waiting', () => {
   test.each([1000, 10000])('late listener after %i ms: no open or receipt before invocation', async (delay) => {
