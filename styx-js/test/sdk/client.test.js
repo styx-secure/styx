@@ -329,6 +329,67 @@ async function startMember(relays, { delivery = {}, identity = identityPort(), s
   return { client, manual, identity, storage, events };
 }
 
+/* P1 must reject onion in DIRECT before invoking any application port. */
+describe('P1 closed client admission', () => {
+  const onion = ['a'.repeat(56), 'onion'].join('.');
+  const address = `wss://${onion}`;
+  test.each([SDK_INTERFACE_VERSION, 'styx-m3-sdk/0.5.0-experimental'])('%s does not read or open any supplied transport', (version) => {
+    let calls = 0;
+    const transport = Object.defineProperty({}, 'profile', { get() { calls += 1; throw new Error('must remain closed'); } });
+    const config = makeConfig({ relays: ['ws://127.0.0.1'] });
+    const code = version === SDK_INTERFACE_VERSION ? 'E_SDK_INVALID_CONFIG' : 'E_SDK_UNSUPPORTED_VERSION';
+    for (const value of [undefined, null, transport, { profile: 'DIRECT' }, { profile: 'TOR_SOCKS5_ONION',
+      socketFactory: { createSocket() { calls += 1; throw new Error('must not open'); } } }]) {
+      expect(createStyxClient({ ...config, interfaceVersion: version, transport: value })).toEqual({ ok: false, code });
+    }
+    expect(calls).toBe(0);
+  });
+
+  test.each([
+    [SDK_INTERFACE_VERSION, 'E_SDK_INVALID_CONFIG'],
+    ['styx-m3-sdk/0.5.0-experimental', 'E_SDK_UNSUPPORTED_VERSION'],
+  ])('%s keeps onion closed and all injected effects at zero', (version, code) => {
+    const calls = [];
+    const probe = (names) => Object.fromEntries(names.map((name) => [name, () => {
+      calls.push(name); throw new Error('unexpected port invocation');
+    }]));
+    const ports = {
+      storage: probe(['put', 'get', 'update', 'remove', 'list']),
+      session: probe(['seal', 'open']), identity: probe(['getPublicKey', 'sign']),
+    };
+    const config = makeConfig({ relays: [address] });
+    const socket = globalThis.WebSocket;
+    const urlConstructor = globalThis.URL;
+    const timer = globalThis.setTimeout;
+    const entropy = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+    globalThis.WebSocket = class { constructor() { calls.push('WebSocket'); throw new Error('unexpected socket'); } };
+    globalThis.URL = class { constructor() { calls.push('URL'); throw new Error('unexpected normalisation'); } };
+    globalThis.setTimeout = () => { calls.push('setTimeout'); throw new Error('unexpected scheduling'); };
+    Object.defineProperty(globalThis, 'crypto', { configurable: true, value: {
+      getRandomValues() { calls.push('crypto.getRandomValues'); throw new Error('unexpected entropy'); },
+    } });
+    try {
+      config.interfaceVersion = version;
+      config.publicRelayHosts = [onion];
+      config.ports = ports;
+      config.clock = probe(['now', 'setTimer', 'clearTimer']);
+      config.random = probe(['nextUint32']);
+      // Prove the probes themselves are a valid DIRECT configuration, not an
+      // unrelated INVALID_CONFIG that could hide an admitted onion endpoint.
+      expect(createStyxClient({ ...config, interfaceVersion: SDK_INTERFACE_VERSION,
+        relays: ['ws://127.0.0.1'] }).ok).toBe(true);
+      expect(createStyxClient(config)).toEqual({ ok: false, code });
+      expect(calls).toEqual([]);
+    } finally {
+      globalThis.WebSocket = socket;
+      globalThis.URL = urlConstructor;
+      globalThis.setTimeout = timer;
+      if (entropy === undefined) delete globalThis.crypto;
+      else Object.defineProperty(globalThis, 'crypto', entropy);
+    }
+  });
+});
+
 /* M3-LISTENER: regression first, exercised unchanged against BASE and HEAD. */
 describe('M3-LISTENER encrypted receive waiting', () => {
   test.each([1000, 10000])('late listener after %i ms: no open or receipt before invocation', async (delay) => {
