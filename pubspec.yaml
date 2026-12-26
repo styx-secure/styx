@@ -15,7 +15,7 @@ workspace:
 
 dev_dependencies:
   dart_code_linter: ^3.2.0
-  melos: ^7.0.0
+  melos: ^8.11.1
   very_good_analysis: ^10.0.0
 
 melos:
