@@ -25,7 +25,7 @@ import { createCatchUp } from './delivery/catch-up.js';
 import {
   createReceiveState, readReceiveLimits, RECEIVE_PORT_METHODS, RECEIVE_SESSION_METHODS,
 } from './delivery/receive-state.js';
-import { isAllowedRelayUrl, isPublicRelayHost } from './relay-url.js';
+import { validateRelayUrls, isPublicRelayHost } from './relay-url.js';
 import { bytesToHex, randomBytes } from '../utils.js';
 
 /* ------------------------------------------------------------------------- *
@@ -323,10 +323,13 @@ function validateConfig(config) {
     for (let i = 0; i < relayCount; i += 1) {
       const descriptor = Reflect.getOwnPropertyDescriptor(relaysSource, String(i));
       if (descriptor === undefined || !hasOwn(descriptor, 'value')) return invalid;
-      if (!isAllowedRelayUrl(descriptor.value, publicRelayHosts)) return invalid;
-      if (relays.includes(descriptor.value)) return invalid;
       relays.push(descriptor.value);
     }
+    // P1 remains 0.4.0/DIRECT-only. The pure policy helper cannot select a
+    // public transport or expose its internal classifications as new codes.
+    const relayOptions = hasOwn(top, 'publicRelayHosts')
+      ? { profile: 'DIRECT', publicRelayHosts } : { profile: 'DIRECT' };
+    if (!validateRelayUrls(relays, relayOptions).ok) return invalid;
 
     // ports: a closed object over the three ports, each exposing its methods,
     // and the optional receive-state port (C-SDK section 8.5).

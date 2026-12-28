@@ -1,4 +1,5 @@
 // Card-owned relay validation; no URL global and no network side effects.
+import { sha3_256 } from '@noble/hashes/sha3';
 const SCHEME_SEPARATOR = ':' + '/' + '/';
 const PCHAR_CLASS = "A-Za-z0-9\\-._~!$&'()*+,;=:@";
 const PATH_ABEMPTY = new RegExp(`^(?:/(?:[${PCHAR_CLASS}]|%[0-9A-Fa-f]{2})*)*$`);
@@ -138,5 +139,158 @@ export function isAllowedRelayUrl(url, publicRelayHosts = []) {
   // Host syntax excludes userinfo, ports, path/query/fragment and IP literals.
   if (/[^A-Za-z0-9.-]/.test(authority)) return false;
   const host = authority.toLowerCase();
+  // DIRECT never admits a remote onion, even if the caller allowlisted it.
+  if (host.endsWith('.onion')) return false;
   return isPublicRelayHost(host) && publicRelayHosts.includes(host);
+}
+
+const BASE32 = 'abcdefghijklmnopqrstuvwxyz234567';
+const ONION_CHECKSUM_PREFIX = Uint8Array.from('.onion checksum', (char) => char.charCodeAt(0));
+const INVALID_URLS = Object.freeze({ ok: false, reason: 'INVALID_CONFIG' });
+
+/** RFC 4648 encoding, with no case folding or padding. */
+function encodeBase32(bytes) {
+  let value = 0;
+  let bits = 0;
+  let text = '';
+  for (const byte of bytes) {
+    value = (value << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      bits -= 5;
+      text += BASE32[(value >>> bits) & 31];
+    }
+    value &= (1 << bits) - 1;
+  }
+  if (bits !== 0) text += BASE32[(value << (5 - bits)) & 31];
+  return text;
+}
+
+/** Only onion address formatting/checking; the digest is the established library. */
+function isOnionV3Label(label) {
+  if (!/^[a-z2-7]+$/.test(label)) return false;
+  const bytes = [];
+  let value = 0;
+  let bits = 0;
+  for (const char of label) {
+    value = (value << 5) | BASE32.indexOf(char);
+    bits += 5;
+    if (bits >= 8) {
+      bits -= 8;
+      bytes.push((value >>> bits) & 255);
+    }
+    value &= (1 << bits) - 1;
+  }
+  if (value !== 0) return false;
+  if (label.length !== 56 || bytes.length !== 35) return false;
+  const publicKey = bytes.slice(0, -3);
+  const version = bytes[bytes.length - 1];
+  if (version !== 3) return false;
+  const checksum = sha3_256(new Uint8Array([...ONION_CHECKSUM_PREFIX, ...publicKey, version]));
+  if (checksum[0] !== bytes[bytes.length - 3] || checksum[1] !== bytes[bytes.length - 2]) return false;
+  return encodeBase32(bytes) === label;
+}
+
+const FORBIDDEN_URLS = Object.freeze({ ok: false, reason: 'PROFILE_VIOLATION' });
+
+/** A strict authority-only Tor URL. No URL global, decoding or lookup. */
+function torEndpoint(relay) {
+  if (typeof relay !== 'string' || /[^\x21-\x7e]/.test(relay)) return INVALID_URLS;
+  const separator = relay.indexOf(SCHEME_SEPARATOR);
+  if (separator < 0) return INVALID_URLS;
+  const scheme = relay.slice(0, separator);
+  if (scheme !== 'ws' && scheme !== 'wss') return INVALID_URLS;
+  const authority = relay.slice(separator + SCHEME_SEPARATOR.length);
+  if (/[/?#@\\]/.test(authority)) return INVALID_URLS;
+  const match = /^(\[[^\]]+\]|[^:[\]]+)(?::([1-9][0-9]{0,4}))?$/.exec(authority);
+  if (match === null) return INVALID_URLS;
+  const host = match[1];
+  const port = match[2] === undefined ? (scheme === 'ws' ? 80 : 443) : Number(match[2]);
+  if (port > 65535) return INVALID_URLS;
+
+  if (host.toLowerCase().endsWith('.onion')) {
+    if (!host.endsWith('.onion') || !isOnionV3Label(host.slice(0, -6))) return INVALID_URLS;
+    return { ok: true, identity: `${scheme}${SCHEME_SEPARATOR}${host}:${port}` };
+  }
+  if (host.startsWith('[')) {
+    if (ipv6Groups(host.slice(1, -1)) === null) return INVALID_URLS;
+  } else if (ipv4Octets(host) === null) {
+    // A single DNS root dot is syntactically valid, but never an onion alias.
+    const dnsHost = host.endsWith('.') ? host.slice(0, -1) : host;
+    if (dnsHost.toLowerCase().endsWith('.onion')) return INVALID_URLS;
+    if (dnsHost.length > 253 || /^[0-9.]+$/.test(dnsHost)) return INVALID_URLS;
+    const labels = dnsHost.split('.');
+    for (const label of labels) {
+      if (label.length < 1 || label.length > 63 || !/^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/.test(label)) {
+        return INVALID_URLS;
+      }
+    }
+  }
+  return { ...FORBIDDEN_URLS, identity: `${scheme}${SCHEME_SEPARATOR}${host}:${port}` };
+}
+
+/** Own data strings only: no array iterator, inherited entries or getters. */
+function relayStrings(input, minimum) {
+  if (!Array.isArray(input)) return null;
+  const length = Reflect.getOwnPropertyDescriptor(input, 'length');
+  if (length === undefined || !Object.hasOwn(length, 'value')
+    || !Number.isSafeInteger(length.value) || length.value < minimum || length.value > 16) return null;
+  const strings = [];
+  for (let i = 0; i < length.value; i += 1) {
+    const entry = Reflect.getOwnPropertyDescriptor(input, String(i));
+    if (entry === undefined || !Object.hasOwn(entry, 'value') || typeof entry.value !== 'string') return null;
+    strings.push(entry.value);
+  }
+  return strings;
+}
+
+/**
+ * Internal URL-list policy, not a public client/version/transport selector.
+ * DIRECT preserves the configured strings; Tor returns canonical identities.
+ * Reasons are internal classifications, not new SDK result codes. Malformed
+ * entries/duplicates win over profile violations anywhere in the complete list.
+ */
+export function validateRelayUrls(relays, options = {}) {
+  try {
+    if (options === null || typeof options !== 'object' || Array.isArray(options)) return INVALID_URLS;
+    const keys = Reflect.ownKeys(options);
+    if (keys.some((key) => key !== 'profile' && key !== 'publicRelayHosts')) return INVALID_URLS;
+    const descriptor = Reflect.getOwnPropertyDescriptor(options, 'profile');
+    if (descriptor !== undefined && !Object.hasOwn(descriptor, 'value')) return INVALID_URLS;
+    const profile = descriptor === undefined ? 'DIRECT' : descriptor.value;
+    if (profile !== 'DIRECT' && profile !== 'TOR_SOCKS5_ONION') return INVALID_URLS;
+    const input = relayStrings(relays, 1);
+    if (input === null) return INVALID_URLS;
+    const hasHosts = keys.includes('publicRelayHosts');
+    let hosts = [];
+    if (profile === 'DIRECT' && hasHosts) {
+      const entry = Reflect.getOwnPropertyDescriptor(options, 'publicRelayHosts');
+      if (entry === undefined || !Object.hasOwn(entry, 'value')) return INVALID_URLS;
+      hosts = relayStrings(entry.value, 1);
+      if (hosts === null || new Set(hosts).size !== hosts.length
+        || hosts.some((host) => !isPublicRelayHost(host))) return INVALID_URLS;
+    }
+    let forbidden = profile === 'TOR_SOCKS5_ONION' && hasHosts;
+    const endpoints = [];
+    const seen = new Set();
+    for (const relay of input) {
+      let endpoint = relay;
+      if (profile === 'DIRECT') {
+        if (!isAllowedRelayUrl(relay, hosts)) return INVALID_URLS;
+      } else {
+        const result = torEndpoint(relay);
+        if (!result.ok) {
+          if (result.reason === 'INVALID_CONFIG') return INVALID_URLS;
+          forbidden = true;
+        }
+        endpoint = result.identity;
+      }
+      if (seen.has(endpoint)) return INVALID_URLS;
+      seen.add(endpoint);
+      endpoints.push(endpoint);
+    }
+    return forbidden ? FORBIDDEN_URLS : Object.freeze({ ok: true, relays: Object.freeze(endpoints) });
+  } catch {
+    return INVALID_URLS;
+  }
 }

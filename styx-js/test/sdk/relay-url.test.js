@@ -2,6 +2,7 @@
 import { describe, test, expect } from '@jest/globals';
 import { createStyxClient, SDK_INTERFACE_VERSION } from '../../src/sdk/index.js';
 import { isAllowedRelayUrl, isPublicRelayHost } from '../../src/sdk/relay-url.js';
+import * as relayUrls from '../../src/sdk/relay-url.js';
 
 const SEP = ':' + '/' + '/';
 const host = ['relay', 'example', 'test'].join('.');
@@ -125,6 +126,236 @@ test('an old-version inbound event is discarded before session open; admitted UR
     expect(sockets.every((socket) => socket.readyState === 3)).toBe(true);
     globalThis.WebSocket = original;
   }
+});
+
+// P1 changes DIRECT admission only; it does not start the Tor profile.
+describe('P1 DIRECT onion refusal', () => {
+  test.each(['a', 'a'.repeat(56), 'sub.a'])('refuses allowlisted onion suffix %s without effects', (label) => {
+    const onion = [label, 'onion'].join('.');
+    const address = url(onion.toUpperCase(), 'WSS', '/');
+    expect(isAllowedRelayUrl(address, [onion])).toBe(false);
+    expect(createStyxClient(config({ publicRelayHosts: [onion], relays: [address] })))
+      .toEqual({ ok: false, code: 'E_SDK_INVALID_CONFIG' });
+  });
+});
+
+// Independent fixture: Python hashlib.sha3_256 + RFC 4648 base32 of a
+// 32-byte zero public key, its two checksum bytes and version byte 3.
+const onionLabel = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaam2dqd';
+const onionHost = [onionLabel, 'onion'].join('.');
+const torOptions = Object.freeze({ profile: 'TOR_SOCKS5_ONION' });
+
+describe('P1 parameterised URL list', () => {
+  test('admits a canonical onion offline and writes its default endpoint port', () => {
+    expect(typeof relayUrls.validateRelayUrls).toBe('function');
+    const input = Object.freeze([url(onionHost, 'ws', '')]);
+    expect(relayUrls.validateRelayUrls(input, torOptions))
+      .toEqual({ ok: true, relays: [url(onionHost, 'ws', ':80')] });
+    expect(input).toEqual([url(onionHost, 'ws', '')]);
+  });
+
+  const invalidLabels = [
+    ['checksum first byte', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaamydqd'],
+    ['checksum second byte', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaam2dyd'],
+    ['version with its own valid checksum', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaifeic'],
+    ['short valid encoded payload', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaacm7say'],
+    ['long valid encoded payload', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaoliam'],
+    ['55 characters', onionLabel.slice(1)], ['57 characters', onionLabel + 'a'],
+    ['v2 length', 'a'.repeat(16)], ['empty', ''],
+    ['base32 zero', '0' + onionLabel.slice(1)], ['base32 one', '1' + onionLabel.slice(1)],
+    ['base32 eight', '8' + onionLabel.slice(1)], ['padding', onionLabel + '='],
+    ['noncanonical uppercase', onionLabel.toUpperCase()],
+    ['Unicode', '\u0430' + onionLabel.slice(1)], ['percent escape', '%61' + onionLabel.slice(1)],
+  ];
+  test.each(invalidLabels)('rejects onion encoding: %s', (_, label) => {
+    expect(relayUrls.validateRelayUrls([url([label, 'onion'].join('.'), 'ws', '')], torOptions))
+      .toEqual({ ok: false, reason: 'INVALID_CONFIG' });
+  });
+
+  test.each([
+    ['uppercase scheme', url(onionHost, 'WS', '')], ['unsupported scheme', url(onionHost, 'https', '')],
+    ['missing scheme', onionHost], ['trailing slash', url(onionHost, 'ws', '/')],
+    ['path', url(onionHost, 'ws', '/path')], ['query', url(onionHost, 'ws', '?q')],
+    ['fragment', url(onionHost, 'ws', '#f')], ['userinfo', url(`user@${onionHost}`, 'ws', '')],
+    ['empty userinfo', url(`@${onionHost}`, 'ws', '')],
+    ['empty port', url(onionHost, 'ws', ':')], ['zero port', url(onionHost, 'ws', ':0')],
+    ['zero-padded port', url(onionHost, 'ws', ':080')], ['too-large port', url(onionHost, 'ws', ':65536')],
+    ['signed port', url(onionHost, 'ws', ':+80')], ['decimal port', url(onionHost, 'ws', ':80.0')],
+    ['port suffix', url(onionHost, 'ws', ':80x')], ['exponent port', url(onionHost, 'ws', ':8e1')],
+    ['non-ASCII port', url(onionHost, 'ws', ':\uff18\uff10')],
+    ['uppercase suffix', url([onionLabel, 'ONION'].join('.'), 'ws', '')],
+    ['trailing dot', url(onionHost + '.', 'ws', '')], ['subdomain', url('sub.' + onionHost, 'ws', '')],
+    ['newline', url(onionHost, 'ws', '\n')], ['backslash', url(onionHost, 'ws', '\\')],
+    ['leading space', ' ' + url(onionHost, 'ws', '')], ['null', null], ['number', 7], ['object', {}],
+  ])('rejects Tor URL syntax: %s', (_, relay) => {
+    expect(relayUrls.validateRelayUrls([relay], torOptions)).toEqual({ ok: false, reason: 'INVALID_CONFIG' });
+  });
+
+  test.each(['ws', 'wss'])('canonicalises only the absent port of %s; explicit ports stay decimal', (scheme) => {
+    for (const port of [1, 80, 443, 65535]) {
+      const relay = url(onionHost, scheme, `:${port}`);
+      expect(relayUrls.validateRelayUrls([relay], torOptions)).toEqual({ ok: true, relays: [relay] });
+    }
+  });
+
+  test.each([['ws', 80], ['wss', 443]])('rejects duplicate endpoint identity for %s default %i', (scheme, port) => {
+    for (const relays of [[url(onionHost, scheme, ''), url(onionHost, scheme, `:${port}`)],
+      [url(onionHost, scheme, `:${port}`), url(onionHost, scheme, '')]]) {
+      expect(relayUrls.validateRelayUrls(relays, torOptions)).toEqual({ ok: false, reason: 'INVALID_CONFIG' });
+    }
+  });
+
+  test('preserves order and distinguishes scheme and nondefault ports', () => {
+    const relays = [url(onionHost, 'ws', ':81'), url(onionHost, 'wss', ''), url(onionHost, 'ws', '')];
+    expect(relayUrls.validateRelayUrls(relays, torOptions)).toEqual({ ok: true, relays: [relays[0],
+      url(onionHost, 'wss', ':443'), url(onionHost, 'ws', ':80')] });
+  });
+
+  const forbidden = [url(host, 'ws', ''), url(host, 'wss', ''), url('127.0.0.1', 'ws', ''),
+    url('[::1]', 'ws', ''), url(['203', '0', '113', '1'].join('.'), 'ws', ''),
+    url('[' + ['2001', 'db8', '', '1'].join(':') + ']', 'wss', ''), url('localhost', 'ws', '')];
+  test.each(forbidden)('classifies a valid forbidden Tor destination without lookup: %s', (relay) => {
+    expect(relayUrls.validateRelayUrls([relay], torOptions)).toEqual({ ok: false, reason: 'PROFILE_VIOLATION' });
+  });
+
+  test.each([[], undefined, null, [host], 'not a list'])('Tor allowlist presence is forbidden, whatever its value: %p', (value) => {
+    expect(relayUrls.validateRelayUrls([url(onionHost, 'ws', '')], { ...torOptions, publicRelayHosts: value }))
+      .toEqual({ ok: false, reason: 'PROFILE_VIOLATION' });
+  });
+
+  test('malformed URL or duplicate wins over all profile violations in either list order', () => {
+    const valid = url(onionHost, 'ws', '');
+    const malformed = url(['aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaamydqd', 'onion'].join('.'), 'ws', '');
+    for (const relays of [[forbidden[0], malformed], [malformed, forbidden[0]],
+      [forbidden[0], valid, url(onionHost, 'ws', ':80')]]) {
+      expect(relayUrls.validateRelayUrls(relays, { ...torOptions, publicRelayHosts: [] }))
+        .toEqual({ ok: false, reason: 'INVALID_CONFIG' });
+    }
+  });
+
+  test('DIRECT list defaults preserve accepted strings, order and lexical duplicate rules', () => {
+    const regressionHost = ['relay', 'test'].join('.');
+    const relays = ['ws://127.0.0.1:8080/a?b', 'ws://[::1]', url(regressionHost.toUpperCase(), 'WSS', '/')];
+    const result = relayUrls.validateRelayUrls(Object.freeze(relays), { publicRelayHosts: [host, regressionHost] });
+    expect(result).toEqual({ ok: true, relays });
+    expect(Object.isFrozen(result)).toBe(true);
+    expect(Object.isFrozen(result.relays)).toBe(true);
+    expect(relayUrls.validateRelayUrls([relays[0], relays[0]])).toEqual({ ok: false, reason: 'INVALID_CONFIG' });
+    expect(relayUrls.validateRelayUrls([url(host), url(host.toUpperCase(), 'WSS', '/')], { publicRelayHosts: [host] }).ok).toBe(true);
+    expect(createStyxClient(config({ relays, publicRelayHosts: [host, regressionHost] })).ok).toBe(true);
+    expect(relayUrls.validateRelayUrls([url(onionHost)], { publicRelayHosts: [onionHost] }))
+      .toEqual({ ok: false, reason: 'INVALID_CONFIG' });
+  });
+
+  test.each([null, {}, [], new Array(1), new Array(17).fill('ws://127.0.0.1'), [undefined]])('invalid list is total: %p', (relays) => {
+    expect(relayUrls.validateRelayUrls(relays, torOptions)).toEqual({ ok: false, reason: 'INVALID_CONFIG' });
+  });
+
+  test('unknown profiles and accessor entries never execute application code', () => {
+    const relays = [url(onionHost, 'ws', '')];
+    for (const profile of [null, undefined, 'TOR', 'tor_socks5_onion']) {
+      expect(relayUrls.validateRelayUrls(relays, { profile })).toEqual({ ok: false, reason: 'INVALID_CONFIG' });
+    }
+    let calls = 0;
+    const input = Object.defineProperty(new Array(1), '0', { get() { calls += 1; throw new Error('not data'); } });
+    expect(relayUrls.validateRelayUrls(input, torOptions)).toEqual({ ok: false, reason: 'INVALID_CONFIG' });
+    const options = Object.defineProperty({ ...torOptions }, 'publicRelayHosts', { get() { calls += 1; throw new Error('not read'); } });
+    expect(relayUrls.validateRelayUrls(relays, options)).toEqual({ ok: false, reason: 'PROFILE_VIOLATION' });
+    expect(calls).toBe(0);
+  });
+
+  test('admits a second independently computed onion identity', () => {
+    const other = ['aaaqeayeaudaocajbifqydiob4ibceqtcqkrmfyydenbwha5dyp3kead', 'onion'].join('.');
+    expect(relayUrls.validateRelayUrls([url(other, 'wss', '')], torOptions))
+      .toEqual({ ok: true, relays: [url(other, 'wss', ':443')] });
+  });
+});
+
+describe('P1 correction R1 whole-list duplicate precedence', () => {
+  // Literal loopback fixtures retained from the coordinator's Astra supplement.
+  test.each([
+    ['Astra-1-single', ['ws://127.0.0.1'], 'PROFILE_VIOLATION'],
+    ['Astra-1-identical', ['ws://127.0.0.1', 'ws://127.0.0.1'], 'INVALID_CONFIG'],
+    ['Astra-1-default-port-forward', ['ws://127.0.0.1', 'ws://127.0.0.1:80'], 'INVALID_CONFIG'],
+    ['Astra-1-default-port-reverse', ['ws://127.0.0.1:80', 'ws://127.0.0.1'], 'INVALID_CONFIG'],
+  ])('%s', (_, relays, reason) => {
+    expect(relayUrls.validateRelayUrls(relays, torOptions)).toEqual({ ok: false, reason });
+  });
+
+  // New functional coverage, not a retroactive execution by any reviewer.
+  test('Daybreak DNS duplicate is INVALID_CONFIG without lookup', () => {
+    const endpoint = url(['relay', 'example', 'test'].join('.'), 'ws');
+    expect(relayUrls.validateRelayUrls([endpoint, endpoint], torOptions))
+      .toEqual({ ok: false, reason: 'INVALID_CONFIG' });
+  });
+  test.each(['127.0.0.1', '[::1]', ['relay', 'test'].join('.')])('forbidden %s canonical duplicates win in both orders', (authority) => {
+    for (const [scheme, port] of [['ws', 80], ['wss', 443]]) {
+      const implicit = url(authority, scheme);
+      const explicit = url(authority, scheme, `:${port}`);
+      for (const pair of [[implicit, explicit], [explicit, implicit]]) {
+        const allowed = url(onionHost, 'ws');
+        for (const relays of [[allowed, ...pair], [...pair, allowed], [pair[0], allowed, pair[1]]]) {
+          expect(relayUrls.validateRelayUrls(relays, { ...torOptions, publicRelayHosts: undefined }))
+            .toEqual({ ok: false, reason: 'INVALID_CONFIG' });
+        }
+      }
+    }
+  });
+  test('distinct forbidden endpoints remain profile violations, never admitted', () => {
+    const endpoints = ['ws://127.0.0.1', 'ws://127.0.0.1:81', 'wss://127.0.0.1'];
+    expect(relayUrls.validateRelayUrls(endpoints, torOptions))
+      .toEqual({ ok: false, reason: 'PROFILE_VIOLATION' });
+  });
+});
+
+describe('P1 correction R2 DNS root versus malformed onion', () => {
+  test.each([
+    ['Astra-2-root-dot', ['relay', 'test', ''].join('.'), 'PROFILE_VIOLATION'],
+    ['Astra-2-empty-internal-label-control', ['relay', '', 'test'].join('.'), 'INVALID_CONFIG'],
+    ['two trailing dots', ['relay', 'test', '', ''].join('.'), 'INVALID_CONFIG'],
+    ['uppercase DNS root', ['RELAY', 'TEST', ''].join('.'), 'PROFILE_VIOLATION'],
+    ['Unicode DNS', ['r\u00e9lay', 'test', ''].join('.'), 'INVALID_CONFIG'],
+    ['canonical onion with root dot', onionHost + '.', 'INVALID_CONFIG'],
+    ['uppercase onion with root dot', onionHost.toUpperCase() + '.', 'INVALID_CONFIG'],
+    ['short malformed onion with root dot', ['short', 'onion', ''].join('.'), 'INVALID_CONFIG'],
+    ['checksum malformed onion with root dot', ['aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaamydqd', 'onion', ''].join('.'), 'INVALID_CONFIG'],
+  ])('%s', (_, authority, reason) => {
+    expect(relayUrls.validateRelayUrls([url(authority, 'ws')], torOptions)).toEqual({ ok: false, reason });
+  });
+  test('DNS root remains forbidden in a mixed list in both orders', () => {
+    const dns = url(['relay', 'test', ''].join('.'), 'ws');
+    const onion = url(onionHost, 'ws');
+    for (const relays of [[dns, onion], [onion, dns]]) {
+      expect(relayUrls.validateRelayUrls(relays, torOptions)).toEqual({ ok: false, reason: 'PROFILE_VIOLATION' });
+    }
+  });
+});
+
+describe('P1 correction R3 DIRECT allowlist presence', () => {
+  test.each([
+    ['Astra-3-present-empty', []],
+    ['Astra-3-present-duplicate', [['relay', 'test'].join('.'), ['relay', 'test'].join('.')]],
+  ])('%s', (_, publicRelayHosts) => {
+    expect(relayUrls.validateRelayUrls(['ws://127.0.0.1'], { publicRelayHosts }))
+      .toEqual({ ok: false, reason: 'INVALID_CONFIG' });
+  });
+  test('Astra-3-absent-control preserves loopback exactly', () => {
+    expect(relayUrls.validateRelayUrls(['ws://127.0.0.1'], {}))
+      .toEqual({ ok: true, relays: ['ws://127.0.0.1'] });
+  });
+  test('present DIRECT hosts require one to sixteen distinct own data strings', () => {
+    const names = Array.from({ length: 16 }, (_, i) => [`r${i}`, 'test'].join('.'));
+    const relays = ['ws://127.0.0.1'];
+    for (const publicRelayHosts of [[names[0]], names]) {
+      expect(relayUrls.validateRelayUrls(relays, { profile: 'DIRECT', publicRelayHosts })).toEqual({ ok: true, relays });
+    }
+    let reads = 0;
+    const accessor = Object.defineProperty([names[0]], '0', { get() { reads += 1; return names[0]; } });
+    for (const publicRelayHosts of [undefined, null, [...names, 'last.test'], [names[0], ,], accessor]) {
+      expect(relayUrls.validateRelayUrls(relays, { publicRelayHosts })).toEqual({ ok: false, reason: 'INVALID_CONFIG' });
+    }
+    expect(reads).toBe(0);
+  });
 });
 
 // Original I-SDK URL cases are moved here byte-for-byte, including their assertions.

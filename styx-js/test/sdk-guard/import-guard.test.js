@@ -107,6 +107,11 @@ const NOSTR_TRANSPORT_NAMES = new Set(['RelayPool']);
 /** Package and built-in rows: `names` null means any name; `testOnly` means allowed only under test/sdk. */
 const PACKAGE_ROWS = new Map([
   ['@noble/hashes/sha256', { names: new Set(['sha256']), testOnly: false }],
+  ['@noble/hashes/sha3', {
+    names: new Set(['sha3_256']), testOnly: false,
+    importers: new Set([SRC + 'relay-url.js', TEST + 'relay-url.test.js']),
+    singleNamedImport: true,
+  }],
   [CURVES, { names: new Set(['schnorr']), testOnly: false }],
   ['@jest/globals', {
     names: new Set(['describe', 'test', 'it', 'expect', 'beforeAll', 'beforeEach', 'afterAll', 'afterEach', 'jest']),
@@ -729,6 +734,11 @@ function rowFailures(file, record, inventory) {
   const row = PACKAGE_ROWS.get(specifier);
   if (row !== undefined) {
     if (row.testOnly && inSrc) return whole('specifier allowed in test/sdk only');
+    if (row.importers && !row.importers.has(file)) return whole('specifier outside the exact P1 importing files');
+    if (row.singleNamedImport && (record.form !== 'import' || names.length !== 1
+      || record.bindings.length !== 1 || !row.names.has(names[0]))) {
+      return whole('P1 requires one static named sha3_256 import');
+    }
     return row.names === null ? [] : limit(row.names);
   }
   if (specifier.startsWith('node:') || BARE_BUILTINS.has(specifier)) {
@@ -762,6 +772,11 @@ function checkFile(file, text, inventory) {
     return failures;
   }
   const { records, clauseTokens } = readImports(tokens);
+  for (const [specifier, row] of PACKAGE_ROWS) {
+    if (row.singleNamedImport && records.filter((record) => record.specifier === specifier).length > 1) {
+      add(specifier, null, 'P1 permits only one import declaration for this specifier');
+    }
+  }
   const schnorrLocals = new Set();
   for (const record of records) {
     if (record.problem !== undefined) {
@@ -1276,6 +1291,78 @@ describe('import guard (C-SDK section 9)', () => {
         reason: 'Node built-in outside the seven allowed in test/sdk',
       },
     ]);
+  });
+});
+
+describe('P1 correction R4 exact SHA3 importing row', () => {
+  const specifier = '@noble/hashes/sha3';
+  test.each([S('relay-url.js'), T('relay-url.test.js')])('allows the single named import in %s', (file) => {
+    for (const binding of ['sha3_256', 'sha3_256 as digest']) {
+      expect(synthetic(file, `import { ${binding} } from '${specifier}';`)).toEqual([]);
+    }
+  });
+  test.each([S('client.js'), S('index.js'), T('client.test.js')])('rejects SHA3 in unrelated importer %s', (file) => {
+    expect(synthetic(file, `import { sha3_256 } from '${specifier}';`).length).toBeGreaterThan(0);
+  });
+  test.each([
+    ['side effect', `import '${specifier}';`],
+    ['empty binding', `import {} from '${specifier}';`],
+    ['named re-export', `export { sha3_256 } from '${specifier}';`],
+    ['two bindings', `import { sha3_256 as first, sha3_256 as second } from '${specifier}';`],
+    ['second declaration', `import { sha3_256 as first } from '${specifier}'; import { sha3_256 as second } from '${specifier}';`],
+  ])('rejects %s even in the authorised module', (_, source) => {
+    for (const file of [S('relay-url.js'), T('relay-url.test.js')]) {
+      expect(synthetic(file, source).length).toBeGreaterThan(0);
+    }
+  });
+});
+
+// P1 adds only the exact established digest subpath/name, never an adapter.
+describe('P1 exact import closure', () => {
+  test('sha3_256 is named-only; other digests, HMAC and Node remain closed', () => {
+    const specifier = '@noble/hashes/sha3';
+    for (const file of [S('relay-url.js'), T('relay-url.test.js')]) {
+      expect(report(synthetic(file, `import { sha3_256 as digest } from '${specifier}';`))).toEqual([]);
+      for (const source of [
+        `import * as hashes from '${specifier}';`, `import digest from '${specifier}';`,
+        `import { keccak_256 } from '${specifier}';`, `import { sha3_512 } from '${specifier}';`,
+        `import('${specifier}');`, `require('${specifier}');`, `export * from '${specifier}';`,
+        "import { hmac } from '@noble/hashes/hmac';",
+      ]) expect(synthetic(file, source).length).toBeGreaterThan(0);
+    }
+    for (const source of ["import net from 'node:net';", "import { WebSocket } from 'ws';",
+      "import { createTorSocketFactory } from '../transport/tor/index.js';"]) {
+      expect(synthetic(S('relay-url.js'), source).length).toBeGreaterThan(0);
+    }
+  });
+
+  test('reachable core equals all 15 ratified files and exactly 3 package specifiers in P1', () => {
+    const files = new Set();
+    const packages = new Set();
+    const visit = (file) => {
+      if (files.has(file)) return;
+      expect(file.startsWith(ROOT + 'src/')).toBe(true);
+      files.add(file);
+      const { records } = readImports(tokenize(readFileSync(file, 'utf8')));
+      for (const record of records) {
+        expect(record.problem).toBeUndefined();
+        expect(['import', 'export from']).toContain(record.form);
+        if (record.specifier.startsWith('.')) {
+          const target = normalizeAbsolute(file.slice(0, file.lastIndexOf('/') + 1) + record.specifier);
+          expect(target).not.toBeNull();
+          visit(target);
+        } else packages.add(record.specifier);
+      }
+    };
+    visit(S('index.js'));
+    expect([...files].map(relative).sort()).toEqual([
+      'src/crypto/mls/archive-only.js', 'src/sdk/client.js', 'src/sdk/delivery/catch-up.js',
+      'src/sdk/delivery/outbox.js', 'src/sdk/delivery/receipts.js', 'src/sdk/delivery/receive-state.js',
+      'src/sdk/delivery/relay-pool.js', 'src/sdk/delivery/retry.js', 'src/sdk/index.js', 'src/sdk/invite.js',
+      'src/sdk/relay-url.js', 'src/sdk/wire-version.js', 'src/transport/nostr-transport.js',
+      'src/transport/transport-interface.js', 'src/utils.js',
+    ]);
+    expect([...packages].sort()).toEqual([CURVES, '@noble/hashes/sha256', '@noble/hashes/sha3'].sort());
   });
 });
 
